@@ -28,6 +28,7 @@
 
 import type { LanguageModelV1 } from '@ai-sdk/provider';
 import { createZaiModel } from './zai-provider';
+import { defaultZaiModel, zaiConfigStatus, type ZaiConfigStatus } from './zai-config';
 import { createOpenAICompatModel, type OpenAICompatConfig } from './openai-compat';
 
 // --- selection config (pure — unit tested) -----------------------------------
@@ -201,18 +202,27 @@ export function createFailoverModel(
  */
 export function getDeskModel(): LanguageModelV1 {
   const { primary } = resolveProviderConfig(process.env as Record<string, string | undefined>);
-  const zai = createZaiModel('glm-4-plus');
+  const zai = createZaiModel(defaultZaiModel());
   if (!primary) return zai;
   return createFailoverModel(createOpenAICompatModel(primary), zai, primary.id);
 }
 
 /** Human-facing status for /api/ai/providers (never leaks the key). */
-export function providerStatus() {
+export async function providerStatus(): Promise<
+  Omit<ReturnType<typeof providerStatusSync>, 'zai'> & { zai: ZaiConfigStatus }
+> {
+  const sync = providerStatusSync();
+  return { ...sync, zai: await zaiConfigStatus() };
+}
+
+/** Synchronous half of the status (no file IO) — unit-testable. */
+export function providerStatusSync() {
   const { primary, label } = resolveProviderConfig(process.env as Record<string, string | undefined>);
+  const model = defaultZaiModel();
   return {
     active: primary ? label : 'zai',
-    model: primary ? primary.model : 'glm-4-plus',
-    fallback: primary ? { provider: 'zai', model: 'glm-4-plus' } : null,
+    model: primary ? primary.model : model,
+    fallback: primary ? { provider: 'zai', model } : null,
     gateway: primary ? { id: primary.id, baseUrl: primary.baseUrl } : null,
     breaker: breakerSnapshot(),
     preference: process.env.AI_PROVIDER ?? 'auto',

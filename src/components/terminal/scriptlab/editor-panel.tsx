@@ -252,7 +252,7 @@ export function EditorPanel() {
               <button
                 onClick={fixWithAi}
                 className="ml-1 flex shrink-0 items-center gap-1 rounded-full border border-violet-700/50 bg-violet-950/60 px-2 py-0.5 text-[9px] font-bold text-violet-300 transition hover:bg-violet-900/60"
-                title="Send the script + error to the AI desk — it returns the corrected code"
+                title="Send the script + error to the AI resolver — every attempt is compiled on the live dataset until it runs clean, then auto-applied"
               >
                 <Wand2 className="h-2.5 w-2.5" /> fix with AI
               </button>

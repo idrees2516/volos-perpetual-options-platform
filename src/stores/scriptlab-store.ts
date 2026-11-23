@@ -23,7 +23,7 @@ import { defaultScript, SCRIPT_CATEGORIES } from '@/lib/scriptlang/library';
 import type { RunResult, ScriptBar } from '@/lib/scriptlang/types';
 
 /** The tabs of the panel that lives directly below the chart. */
-export type BottomTab = 'editor' | 'backtest' | 'performance' | 'library' | 'options' | 'data';
+export type BottomTab = 'editor' | 'backtest' | 'performance' | 'library' | 'options' | 'data' | 'ai';
 
 export interface UserScript {
   id: string;
@@ -111,6 +111,10 @@ interface ScriptLabState {
   // AI
   chat: ChatMessage[];
   aiBusy: boolean;
+  /** the VERIFIED resolver (/api/scriptlab/ai/resolve) — compile-checked AI repair/translation */
+  aiResolveBusy: boolean;
+  /** issues the resolver fixed on its way to a clean compile (last resolve) */
+  aiDiagnostics: Array<{ round: number; line?: number; message: string }> | null;
 
   // user scripts
   userScripts: UserScript[];
@@ -145,6 +149,14 @@ interface ScriptLabState {
   setAiBusy: (b: boolean) => void;
   /** the one AI desk action — shared by the AI panel and the editor's fix button */
   aiSend: (mode: 'generate' | 'explain' | 'improve' | 'translate' | 'fix', text?: string, useCurrentCode?: boolean) => Promise<void>;
+  /**
+   * The VERIFIED AI desk action: translate Pine (or repair the current script)
+   * through /api/scriptlab/ai/resolve — the server compiles each AI attempt on
+   * the live dataset and feeds errors back until it runs clean. 'fix' mode
+   * auto-applies the resolved script (it was broken a second ago); 'translate'
+   * lands in the chat with an Apply button unless autoApply is forced.
+   */
+  aiResolve: (mode: 'translate' | 'fix', opts?: { source?: string; autoApply?: boolean }) => Promise<void>;
 
   fetchUserScripts: () => Promise<void>;
   saveScript: () => Promise<string | null>;
@@ -186,6 +198,8 @@ export const useScriptLab = create<ScriptLabState>()(
 
       chat: [],
       aiBusy: false,
+      aiResolveBusy: false,
+      aiDiagnostics: null,
 
       userScripts: [],
 
@@ -395,19 +409,21 @@ export const useScriptLab = create<ScriptLabState>()(
       setAiBusy: (b) => set({ aiBusy: b }),
 
       aiSend: async (mode, text, useCurrentCode = false) => {
-        const { scriptCode, scriptName, bars, symbol, tf, result } = get();
+        // translate + fix run through the VERIFIED resolver: every AI attempt
+        // is compiled server-side on the live dataset, errors looped back —
+        // the desk only ever hands back code that actually runs.
+        if (mode === 'fix') return get().aiResolve('fix');
+        if (mode === 'translate') return get().aiResolve('translate', { source: text });
+        const { scriptCode, scriptName, bars, symbol, tf } = get();
         const p = (text ?? '').trim();
-        const err = result && !result.ok ? result.error : undefined;
-        if (!p && !useCurrentCode && !['explain', 'improve', 'fix'].includes(mode)) return;
-        if ((mode === 'fix' || mode === 'explain' || mode === 'improve') && !scriptCode) return;
+        if (!p && !useCurrentCode && !['explain', 'improve'].includes(mode)) return;
+        if ((mode === 'explain' || mode === 'improve') && !scriptCode) return;
         const userText =
-          mode === 'fix' && err
-            ? `Fix the compile error — line ${err.line}: ${err.message}`
-            : mode === 'explain'
-              ? `Explain the current script (${scriptName})`
-              : mode === 'improve'
-                ? `Improve the current script (${scriptName})`
-                : p;
+          mode === 'explain'
+            ? `Explain the current script (${scriptName})`
+            : mode === 'improve'
+              ? `Improve the current script (${scriptName})`
+              : p;
         get().pushChat({ role: 'user', text: userText });
         set({ aiBusy: true });
         try {
@@ -417,11 +433,10 @@ export const useScriptLab = create<ScriptLabState>()(
             body: JSON.stringify({
               mode,
               prompt: p,
-              code: useCurrentCode || ['explain', 'improve', 'fix'].includes(mode) ? scriptCode : undefined,
+              code: useCurrentCode || ['explain', 'improve'].includes(mode) ? scriptCode : undefined,
               symbol,
               tf,
               bars: bars?.length ?? 0,
-              error: mode === 'fix' && err ? { line: err.line, message: err.message } : undefined,
             }),
           });
           const j = (await res.json()) as { ok?: boolean; reply?: string; code?: string; error?: { message?: string } };
@@ -431,6 +446,67 @@ export const useScriptLab = create<ScriptLabState>()(
           get().pushChat({ role: 'assistant', text: e instanceof Error ? e.message : 'AI request failed' });
         } finally {
           set({ aiBusy: false });
+        }
+      },
+
+      aiResolve: async (mode, opts) => {
+        const { scriptCode, scriptName, bars, symbol, tf, limit, result } = get();
+        const source = opts?.source;
+        if (mode === 'fix' && !scriptCode) return;
+        if (mode === 'translate' && !source?.trim()) return;
+        const autoApply = opts?.autoApply ?? mode === 'fix';
+        const err = result && !result.ok ? result.error : undefined;
+        const userText =
+          mode === 'fix'
+            ? `Resolve the issues in "${scriptName}"${err ? ` — compile error at line ${err.line}: ${err.message}` : ' (make it compile and run)'}`
+            : `Translate this Pine Script (${(source?.split('\n').length ?? 0)} lines) to VolScript — resolve every issue until it compiles clean`;
+        get().pushChat({ role: 'user', text: userText });
+        set({ aiResolveBusy: true, aiDiagnostics: null });
+        try {
+          const res = await fetch('/api/scriptlab/ai/resolve', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              mode,
+              prompt: mode === 'translate' ? source : undefined,
+              code: mode === 'fix' ? scriptCode : undefined,
+              error: mode === 'fix' && err ? { line: err.line, message: err.message } : undefined,
+              symbol,
+              tf,
+              bars: Math.min(limit, bars?.length ?? limit),
+              preferStrategy: true,
+            }),
+          });
+          const j = (await res.json()) as {
+            ok?: boolean;
+            verified?: boolean;
+            reply?: string;
+            code?: string;
+            rounds?: number;
+            diagnostics?: Array<{ round: number; line?: number; message: string }>;
+            error?: { message?: string };
+          };
+          if (!j.ok) throw new Error(j.error?.message ?? 'AI resolve failed');
+          const resolved = j.diagnostics?.length ?? 0;
+          const verifiedNote = j.verified
+            ? `✔ verified — compiles clean on the live ${symbol} ${tf} dataset (round ${j.rounds}${resolved ? `, ${resolved} issue${resolved > 1 ? 's' : ''} resolved by AI` : ''})`
+            : '';
+          set({ aiDiagnostics: j.diagnostics ?? null });
+          get().pushChat({ role: 'assistant', text: [j.reply ?? '', verifiedNote].filter(Boolean).join('\n'), code: j.code });
+          if (autoApply && j.verified && j.code) {
+            const title = j.code.match(/(?:indicator|strategy)\("([^"]+)"/)?.[1] ?? scriptName;
+            get().loadScript({
+              name: title,
+              code: j.code,
+              category: mode === 'translate' ? 'structure' : get().scriptCategory,
+              description: mode === 'translate' ? 'Pine port by the AI resolver' : 'Repaired by the AI resolver',
+            });
+            if (bars) setTimeout(() => get().rerun({ code: j.code as string, inputs: {} }), 0);
+          }
+        } catch (e) {
+          get().pushChat({ role: 'assistant', text: e instanceof Error ? e.message : 'AI resolve failed' });
+        } finally {
+          set({ aiResolveBusy: false });
         }
       },
 

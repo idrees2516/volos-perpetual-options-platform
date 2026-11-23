@@ -17,7 +17,7 @@
 
 import React, { useRef } from 'react';
 import {
-  Code2, Library, FlaskConical, Sparkles, Database, Gauge,
+  Code2, Library, FlaskConical, Sparkles, Database, Gauge, BrainCircuit,
   ChevronsDown, ChevronsUp, TrendingUp, TrendingDown,
 } from 'lucide-react';
 import { useScriptLab, type BottomTab } from '@/stores/scriptlab-store';
@@ -27,12 +27,14 @@ import { PerformancePanel } from './performance-panel';
 import { OptionsPanel } from './options-panel';
 import { LibraryPanel } from './library-panel';
 import { DataPanel } from './data-panel';
+import { AiPanel } from './ai-panel';
 
 export const BOTTOM_TABS: { id: BottomTab; label: string; icon: React.ReactNode; hint: string }[] = [
   { id: 'editor', label: 'Pine Editor', icon: <Code2 className="h-3.5 w-3.5" />, hint: 'pinescript-style code · settings · the AI desk writes it with you' },
   { id: 'backtest', label: 'Backtest', icon: <FlaskConical className="h-3.5 w-3.5" />, hint: 'equity curve · fills · trade list' },
   { id: 'performance', label: 'Performance', icon: <Gauge className="h-3.5 w-3.5" />, hint: 'drawdown · distributions · streaks · monthly returns' },
   { id: 'options', label: 'Options', icon: <Sparkles className="h-3.5 w-3.5" />, hint: 'EXPERIMENTAL · the Strategy Lab bridge — 131 options strategies compile into VolScript and apply to this chart' },
+  { id: 'ai', label: 'AI Desk', icon: <BrainCircuit className="h-3.5 w-3.5" />, hint: 'the strategy copilot — compose strategies in plain English · translate Pine (verified) · issues in the script resolved by AI' },
   { id: 'library', label: 'Library', icon: <Library className="h-3.5 w-3.5" />, hint: '18 categories · templates + saved scripts' },
   { id: 'data', label: 'Dataset', icon: <Database className="h-3.5 w-3.5" />, hint: 'bars provenance · coverage · refresh' },
 ];
@@ -115,6 +117,7 @@ export function ScriptPanel() {
           {bottomTab === 'backtest' && <BacktestPanel />}
           {bottomTab === 'performance' && <PerformancePanel />}
           {bottomTab === 'options' && <OptionsPanel />}
+          {bottomTab === 'ai' && <AiPanel />}
           {bottomTab === 'library' && <LibraryPanel />}
           {bottomTab === 'data' && <DataPanel />}
         </div>

@@ -142,6 +142,27 @@ export function tokenize(src: string): Token[] {
       continue;
     }
 
+    // ── hex color literals (Pine-style: #6b6f7a, #ff2e55aa, #f0f) ─────────
+    // Tokenized as STRING values — the interpreter's resolveColor accepts
+    // /#[0-9a-fA-F]{3,8}/ directly, so copied Pine code with hex colors
+    // compiles instead of dying on "unexpected character '#'".
+    if (ch === '#') {
+      let j = i + 1;
+      while (j < src.length && /[0-9a-fA-F]/.test(src[j])) j++;
+      const digits = j - i - 1;
+      if (digits === 3 || digits === 4 || digits === 6 || digits === 8) {
+        push('STRING', src.slice(i, j).toLowerCase());
+        col += j - i;
+        i = j;
+        continue;
+      }
+      throw new LexError(
+        `unexpected character '#' (not a hex color literal — colors are named constants or #rrggbb)`,
+        line,
+        col,
+      );
+    }
+
     // ── strings ────────────────────────────────────────────────────────────
     if (ch === '"' || ch === "'") {
       const quote = ch;

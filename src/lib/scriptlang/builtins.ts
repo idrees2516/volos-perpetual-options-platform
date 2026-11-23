@@ -485,6 +485,37 @@ function kama(x: Float64Array, len: number, fast = 2, slow = 30): Float64Array {
   return out;
 }
 
+/** Directional Movement Index (Pine ta.dmi(diLength, adxSmoothing)) →
+ *  [+DI, -DI, ADX]. Wilder smoothing, exactly the Pine reference flow. */
+function dmi(bars: ScriptBar[], diLen: number, adxLen: number): [Float64Array, Float64Array, Float64Array] {
+  const n = bars.length;
+  const tr = rma(trSeries(bars), diLen);
+  const pdm = new Float64Array(n).fill(0);
+  const ndm = new Float64Array(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    const up = bars[i].h - bars[i - 1].h;
+    const dn = bars[i - 1].l - bars[i].l;
+    pdm[i] = up > dn && up > 0 ? up : 0;
+    ndm[i] = dn > up && dn > 0 ? dn : 0;
+  }
+  const pdmS = rma(pdm, diLen);
+  const ndmS = rma(ndm, diLen);
+  const pdi = new Float64Array(n).fill(NaN);
+  const ndi = new Float64Array(n).fill(NaN);
+  const dx = new Float64Array(n).fill(NaN);
+  for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(tr[i]) || tr[i] <= 0) continue;
+    pdi[i] = (100 * pdmS[i]) / tr[i];
+    ndi[i] = (100 * ndmS[i]) / tr[i];
+    if (Number.isFinite(pdi[i]) && Number.isFinite(ndi[i])) {
+      const sum = pdi[i] + ndi[i];
+      dx[i] = sum > 0 ? (100 * Math.abs(pdi[i] - ndi[i])) / sum : 0;
+    }
+  }
+  const adx = rma(dx, adxLen);
+  return [pdi, ndi, adx];
+}
+
 function supertrend(bars: ScriptBar[], factor: number, atrLen: number): [Float64Array, Float64Array] {
   const n = bars.length;
   const tr = trSeries(bars);
@@ -643,6 +674,11 @@ export const TA_BUILTINS: Record<string, BuiltinFn> = {
     const factor = numArg(a, 0, undefined, 'ta.supertrend', 3);
     const atrLen = intArg(a, 1, undefined, 'ta.supertrend', 10);
     return supertrend(a.bars, factor, atrLen) as unknown as Val;
+  },
+  dmi: (a) => {
+    const diLen = intArg(a, 0, undefined, 'ta.dmi', 14);
+    const adxLen = intArg(a, 1, undefined, 'ta.dmi', 14);
+    return dmi(a.bars, diLen, adxLen) as unknown as Val;
   },
   barssince: (a) => barssince(seriesArg(a, 0, undefined, 'ta.barssince')),
   bb: (a) => {

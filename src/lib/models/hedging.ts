@@ -89,6 +89,7 @@ export function hedgingLedger(o: LedgerOpts): LedgerResult {
     const Sprev = S;
     // the path runs at REALIZED vol, with any P-drift (μ) the viewer chooses
     S = Sprev * Math.exp((o.mu - 0.5 * o.sigmaR * o.sigmaR) * dt + o.sigmaR * Math.sqrt(dt) * z());
+    path[i] = S; // keep the walked path (shuffleLedger reshuffles its log-returns)
     const tau = T * (1 - i / o.nSteps);
     const ret = S / Sprev - 1;
     // option mark-to-market at implied vol
@@ -138,7 +139,11 @@ export function hedgingLedger(o: LedgerOpts): LedgerResult {
 /** Same hourly returns, reshuffled — identical variance, different P&L. */
 export function shuffleLedger(o: LedgerOpts, nPerm: number): { base: LedgerResult; samples: number[]; mean: number; p05: number; p95: number } {
   const base = hedgingLedger(o);
-  const z = gaussianStream(mulberry32((o.seed ^ 0x9e3779b9) >>> 0));
+  // Fisher–Yates draws from the UNIFORM mulberry32 stream (deterministic per
+  // seed, same as before). The previous gaussian source made j escape [0, i]
+  // — `work[j] = …` with j past the end grew the array geometrically every
+  // permutation (RangeError "Invalid array length" in the browser / OOM).
+  const u = mulberry32((o.seed ^ 0x9e3779b9) >>> 0);
   // collect the base hourly log-returns, then reshuffle with Fisher–Yates
   const rets: number[] = [];
   for (let i = 1; i < base.path.length; i++) rets.push(Math.log(base.path[i] / base.path[i - 1]));
@@ -148,7 +153,7 @@ export function shuffleLedger(o: LedgerOpts, nPerm: number): { base: LedgerResul
   const work = rets.slice();
   for (let p = 0; p < nPerm; p++) {
     for (let i = work.length - 1; i > 0; i--) {
-      const j = Math.floor(z() * (i + 1));
+      const j = Math.floor(u() * (i + 1));
       [work[i], work[j]] = [work[j], work[i]];
     }
     // replay the ledger on the shuffled returns (daily hedging assumed)
