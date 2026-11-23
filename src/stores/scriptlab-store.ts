@@ -21,9 +21,12 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { runScript } from '@/lib/scriptlang/internal';
 import { defaultScript, SCRIPT_CATEGORIES } from '@/lib/scriptlang/library';
 import type { RunResult, ScriptBar } from '@/lib/scriptlang/types';
+import type { LoopJobPublic, LoopCriteria } from '@/lib/ai/backtest-loop';
+import { DEFAULT_LOOP_CRITERIA } from '@/lib/scriptlang/walkforward';
+import type { McMethod } from '@/lib/scriptlang/montecarlo';
 
 /** The tabs of the panel that lives directly below the chart. */
-export type BottomTab = 'editor' | 'backtest' | 'performance' | 'library' | 'options' | 'data' | 'ai';
+export type BottomTab = 'editor' | 'backtest' | 'performance' | 'simulation' | 'loop' | 'library' | 'options' | 'data' | 'ai';
 
 export interface UserScript {
   id: string;
@@ -116,6 +119,25 @@ interface ScriptLabState {
   /** issues the resolver fixed on its way to a clean compile (last resolve) */
   aiDiagnostics: Array<{ round: number; line?: number; message: string }> | null;
 
+  // AI Backtest Loop (the "Quant 2.0" optimization loop)
+  loopCriteria: LoopCriteria;
+  /** in-sample share, 0.5-0.8 */
+  loopTrainPct: number;
+  /** improvement attempts after the baseline */
+  loopMaxAttempts: number;
+  /** free-form goal for the desk model */
+  loopGoal: string;
+  /** live job state (polled while running) */
+  loopJob: LoopJobPublic | null;
+  /** starting the job (POST in flight) */
+  loopStarting: boolean;
+
+  // Monte Carlo simulation config (the Simulation tab)
+  simMethod: McMethod;
+  simRuns: number;
+  simSeed: number;
+  simRuinDdPct: number;
+
   // user scripts
   userScripts: UserScript[];
 
@@ -147,6 +169,16 @@ interface ScriptLabState {
 
   pushChat: (m: Omit<ChatMessage, 'id' | 'ts'>) => void;
   setAiBusy: (b: boolean) => void;
+
+  // AI Backtest Loop
+  setLoopConfig: (patch: { criteria?: Partial<LoopCriteria>; trainPct?: number; maxAttempts?: number; goal?: string }) => void;
+  startLoop: () => Promise<void>;
+  stopLoop: () => Promise<void>;
+  /** apply the loop's best variant to the chart + editor (the video's Add-to-chart) */
+  applyLoopBest: () => void;
+
+  // simulation
+  setSimConfig: (patch: { method?: McMethod; runs?: number; seed?: number; ruinDdPct?: number }) => void;
   /** the one AI desk action — shared by the AI panel and the editor's fix button */
   aiSend: (mode: 'generate' | 'explain' | 'improve' | 'translate' | 'fix', text?: string, useCurrentCode?: boolean) => Promise<void>;
   /**
@@ -200,6 +232,18 @@ export const useScriptLab = create<ScriptLabState>()(
       aiBusy: false,
       aiResolveBusy: false,
       aiDiagnostics: null,
+
+      loopCriteria: { ...DEFAULT_LOOP_CRITERIA },
+      loopTrainPct: 0.6,
+      loopMaxAttempts: 8,
+      loopGoal: '',
+      loopJob: null,
+      loopStarting: false,
+
+      simMethod: 'resample',
+      simRuns: 1000,
+      simSeed: 7,
+      simRuinDdPct: 30,
 
       userScripts: [],
 
@@ -408,6 +452,105 @@ export const useScriptLab = create<ScriptLabState>()(
       },
       setAiBusy: (b) => set({ aiBusy: b }),
 
+      // ── AI Backtest Loop ──────────────────────────────────────────────
+      setLoopConfig: (patch) => {
+        set({
+          ...(patch.criteria ? { loopCriteria: { ...get().loopCriteria, ...patch.criteria } } : {}),
+          ...(patch.trainPct !== undefined ? { loopTrainPct: Math.min(0.8, Math.max(0.5, patch.trainPct)) } : {}),
+          ...(patch.maxAttempts !== undefined ? { loopMaxAttempts: Math.min(24, Math.max(2, Math.round(patch.maxAttempts))) } : {}),
+          ...(patch.goal !== undefined ? { loopGoal: patch.goal } : {}),
+        });
+      },
+
+      startLoop: async () => {
+        const { scriptCode, symbol, tf, limit, loopCriteria, loopTrainPct, loopMaxAttempts, loopGoal, replayActive } = get();
+        if (get().loopJob?.status === 'running') return;
+        if (!scriptCode.trim()) {
+          get().pushChat({ role: 'assistant', text: 'nothing to optimize — write or load a strategy first, then run the loop.' });
+          return;
+        }
+        if (replayActive) {
+          get().pushChat({ role: 'assistant', text: 'exit bar replay first — the loop optimizes on the full window.' });
+          return;
+        }
+        set({ loopStarting: true, loopJob: null });
+        get().pushChat({
+          role: 'user',
+          text: `Run the backtest loop on "${get().scriptName}" — ${symbol} ${tf}, in-sample ${Math.round(loopTrainPct * 100)}%, criteria: PF ≥ ${loopCriteria.minProfitFactor}, WR ≥ ${loopCriteria.minWinRatePct}%, DD ≤ ${loopCriteria.maxDrawdownPct}%, ≥ ${loopCriteria.minTrades} trades${loopGoal ? `, goal: ${loopGoal}` : ''}`,
+        });
+        try {
+          const res = await fetch('/api/scriptlab/loop', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              code: scriptCode,
+              symbol,
+              tf,
+              limit,
+              criteria: loopCriteria,
+              trainPct: loopTrainPct,
+              maxAttempts: loopMaxAttempts,
+              goal: loopGoal || undefined,
+              // pin the loop to the chart's own bars — the best variant then
+              // backtests identically when applied back to the chart
+              bars: get().bars ?? undefined,
+            }),
+          });
+          const j = (await res.json()) as { ok?: boolean; job?: LoopJobPublic; error?: { message?: string } };
+          if (!j.ok || !j.job) throw new Error(j.error?.message ?? 'loop failed to start');
+          set({ loopJob: j.job, loopStarting: false });
+          get().pushChat({
+            role: 'assistant',
+            text: `running the backtest loop on ${j.job.bars} ${j.job.symbol} ${j.job.tf} bars — every attempt is scored in-sample AND out-of-sample; I'll report the best variant that holds up.`,
+          });
+          startLoopPolling(j.job.id);
+        } catch (e) {
+          set({ loopStarting: false });
+          get().pushChat({ role: 'assistant', text: `the loop could not start: ${e instanceof Error ? e.message : String(e)}` });
+        }
+      },
+
+      stopLoop: async () => {
+        const { loopJob } = get();
+        if (!loopJob) return;
+        if (loopJob.status === 'running') {
+          try {
+            await fetch('/api/scriptlab/loop', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ action: 'stop', jobId: loopJob.id }),
+            });
+          } catch {
+            /* the poll loop will notice the terminal state anyway */
+          }
+          stopLoopPolling();
+          set({ loopJob: { ...loopJob, status: 'stopped' } });
+        }
+      },
+
+      applyLoopBest: () => {
+        const { loopJob } = get();
+        const best = loopJob?.best;
+        if (!best?.code) return;
+        get().loadScript({
+          name: best.label,
+          code: best.code,
+          category: 'trend',
+          description: `${best.aiNote ? `${best.aiNote} · ` : ''}backtest loop variant #${best.idx} — score ${best.score}/100, ${best.heldUp ? 'held up out of sample' : best.overfit ? 'meets criteria in-sample only (curve fit)' : 'best available'} (in ${best.inStats.netProfitPct >= 0 ? '+' : ''}${best.inStats.netProfitPct.toFixed(1)}% / out ${best.outStats.netProfitPct >= 0 ? '+' : ''}${best.outStats.netProfitPct.toFixed(1)}%)`,
+        });
+        const { bars } = get();
+        if (bars) setTimeout(() => get().rerun({ code: best.code, inputs: best.inputs ?? {} }), 0);
+      },
+
+      setSimConfig: (patch) => {
+        set({
+          ...(patch.method ? { simMethod: patch.method } : {}),
+          ...(patch.runs !== undefined ? { simRuns: Math.min(5000, Math.max(100, Math.round(patch.runs))) } : {}),
+          ...(patch.seed !== undefined ? { simSeed: Math.max(1, Math.round(patch.seed)) } : {}),
+          ...(patch.ruinDdPct !== undefined ? { simRuinDdPct: Math.min(90, Math.max(5, patch.ruinDdPct)) } : {}),
+        });
+      },
+
       aiSend: async (mode, text, useCurrentCode = false) => {
         // translate + fix run through the VERIFIED resolver: every AI attempt
         // is compiled server-side on the live dataset, errors looped back —
@@ -558,10 +701,11 @@ export const useScriptLab = create<ScriptLabState>()(
       name: 'volos-scriptlab',
       storage: createJSONStorage(() => localStorage),
       skipHydration: true, // rehydrate from an effect — keeps SSR/hydration safe
-      version: 2,
+      version: 3,
       migrate: (persisted) => {
         // v1 kept a floating-window layout — retired in favor of the unified
-        // chart + below-panel studio; drop the stale window geometry.
+        // chart + below-panel studio; drop the stale window geometry. v3 adds
+        // loop + simulation config (defaults merge in automatically).
         const s = persisted as Record<string, unknown>;
         const { windows: _w, zTop: _z, ...rest } = s;
         return rest as unknown as ScriptLabState;
@@ -580,6 +724,13 @@ export const useScriptLab = create<ScriptLabState>()(
         chartSplitPct: s.chartSplitPct,
         bottomCollapsed: s.bottomCollapsed,
         chat: s.chat.slice(-30),
+        loopCriteria: s.loopCriteria,
+        loopTrainPct: s.loopTrainPct,
+        loopMaxAttempts: s.loopMaxAttempts,
+        loopGoal: s.loopGoal,
+        simMethod: s.simMethod,
+        simRuns: s.simRuns,
+        simRuinDdPct: s.simRuinDdPct,
       }),
     },
   ),
@@ -591,4 +742,55 @@ export const CATEGORY_KEYS = SCRIPT_CATEGORIES.map((c) => c.key);
 /** Call once from a top-level client effect to restore persisted studio state. */
 export function rehydrateScriptLab(): void {
   void useScriptLab.persist.rehydrate();
+}
+
+// ── loop polling — module-level so it survives store re-creation ────────────
+let loopPollTimer: ReturnType<typeof setInterval> | null = null;
+
+function startLoopPolling(jobId: string): void {
+  stopLoopPolling();
+  loopPollTimer = setInterval(async () => {
+    const st = useScriptLab.getState();
+    const current = st.loopJob;
+    if (!current || current.id !== jobId) {
+      stopLoopPolling();
+      return;
+    }
+    if (current.status !== 'running') {
+      stopLoopPolling();
+      return;
+    }
+    try {
+      const res = await fetch(`/api/scriptlab/loop?id=${encodeURIComponent(jobId)}`);
+      if (!res.ok) throw new Error(`poll ${res.status}`);
+      const j = (await res.json()) as { ok?: boolean; job?: LoopJobPublic };
+      if (!j.ok || !j.job) throw new Error('job vanished');
+      useScriptLab.setState({ loopJob: j.job });
+      // terminal state → stop the poller and narrate the result in the AI desk
+      if (j.job.status !== 'running') {
+        stopLoopPolling();
+        const best = j.job.best;
+        const verdict = best
+          ? best.heldUp
+            ? `found one that holds up: "${best.label}" (score ${best.score}/100) — in-sample ${best.inStats.netProfitPct >= 0 ? '+' : ''}${best.inStats.netProfitPct.toFixed(1)}% (PF ${best.inStats.profitFactor.toFixed(2)}), out-of-sample ${best.outStats.netProfitPct >= 0 ? '+' : ''}${best.outStats.netProfitPct.toFixed(1)}% (PF ${best.outStats.profitFactor.toFixed(2)}).`
+            : best.overfit
+              ? `best attempt "${best.label}" (score ${best.score}/100) meets every criterion in-sample but fails out-of-sample — curve fit, I would not trade it as-is. Loosen a criterion or raise the attempt budget and re-run.`
+              : `best attempt "${best.label}" scored ${best.score}/100 but is still weak out-of-sample. Consider loosening the criteria or a different strategy family.`
+          : 'no compiling variant was produced — the desk model could not improve this script.';
+        useScriptLab.getState().pushChat({
+          role: 'assistant',
+          text: `backtest loop ${j.job.status}${j.job.note ? ` — ${j.job.note}` : ''}. ${verdict}${best?.code ? ' Apply it from the AI Loop tab ("apply to chart").' : ''}`,
+        });
+      }
+    } catch {
+      // network hiccup — keep polling; the terminal state handles cleanup
+    }
+  }, 1500);
+}
+
+function stopLoopPolling(): void {
+  if (loopPollTimer) {
+    clearInterval(loopPollTimer);
+    loopPollTimer = null;
+  }
 }

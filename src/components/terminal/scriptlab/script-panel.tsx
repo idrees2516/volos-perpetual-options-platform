@@ -18,12 +18,14 @@
 import React, { useRef } from 'react';
 import {
   Code2, Library, FlaskConical, Sparkles, Database, Gauge, BrainCircuit,
-  ChevronsDown, ChevronsUp, TrendingUp, TrendingDown,
+  ChevronsDown, ChevronsUp, TrendingUp, TrendingDown, Repeat, Dices,
 } from 'lucide-react';
 import { useScriptLab, type BottomTab } from '@/stores/scriptlab-store';
 import { EditorPanel } from './editor-panel';
 import { BacktestPanel } from './backtest-panel';
 import { PerformancePanel } from './performance-panel';
+import { SimPanel } from './sim-panel';
+import { LoopPanel } from './loop-panel';
 import { OptionsPanel } from './options-panel';
 import { LibraryPanel } from './library-panel';
 import { DataPanel } from './data-panel';
@@ -33,6 +35,8 @@ export const BOTTOM_TABS: { id: BottomTab; label: string; icon: React.ReactNode;
   { id: 'editor', label: 'Pine Editor', icon: <Code2 className="h-3.5 w-3.5" />, hint: 'pinescript-style code · settings · the AI desk writes it with you' },
   { id: 'backtest', label: 'Backtest', icon: <FlaskConical className="h-3.5 w-3.5" />, hint: 'equity curve · fills · trade list' },
   { id: 'performance', label: 'Performance', icon: <Gauge className="h-3.5 w-3.5" />, hint: 'drawdown · distributions · streaks · monthly returns' },
+  { id: 'simulation', label: 'Simulation', icon: <Dices className="h-3.5 w-3.5" />, hint: 'Monte Carlo over the trade list — resample/shuffle, equity fan chart, P95-P99 drawdown, risk of ruin, streaks & recovery' },
+  { id: 'loop', label: 'AI Loop', icon: <Repeat className="h-3.5 w-3.5" />, hint: 'the backtest loop — the desk autonomously improves the applied strategy, every attempt scored in-sample AND out-of-sample, curve fits flagged' },
   { id: 'options', label: 'Options', icon: <Sparkles className="h-3.5 w-3.5" />, hint: 'EXPERIMENTAL · the Strategy Lab bridge — 131 options strategies compile into VolScript and apply to this chart' },
   { id: 'ai', label: 'AI Desk', icon: <BrainCircuit className="h-3.5 w-3.5" />, hint: 'the strategy copilot — compose strategies in plain English · translate Pine (verified) · issues in the script resolved by AI' },
   { id: 'library', label: 'Library', icon: <Library className="h-3.5 w-3.5" />, hint: '18 categories · templates + saved scripts' },
@@ -116,6 +120,8 @@ export function ScriptPanel() {
           {bottomTab === 'editor' && <EditorPanel />}
           {bottomTab === 'backtest' && <BacktestPanel />}
           {bottomTab === 'performance' && <PerformancePanel />}
+          {bottomTab === 'simulation' && <SimPanel />}
+          {bottomTab === 'loop' && <LoopPanel />}
           {bottomTab === 'options' && <OptionsPanel />}
           {bottomTab === 'ai' && <AiPanel />}
           {bottomTab === 'library' && <LibraryPanel />}
