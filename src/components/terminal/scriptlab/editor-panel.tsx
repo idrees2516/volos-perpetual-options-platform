@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useScriptLab } from '@/stores/scriptlab-store';
 import { SCRIPT_CATEGORIES } from '@/lib/scriptlang/library';
-import { pushScriptToChart } from '@/components/terminal/chartdesk/price-chart-view';
+import { pushScriptToChart } from '@/components/terminal/chartdesk/chart-push';
 import { CodeEditor } from './code-editor';
 import { AiPanel } from './ai-panel';
 import { Button } from '@/components/ui/button';

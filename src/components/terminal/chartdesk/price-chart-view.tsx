@@ -1,104 +1,91 @@
 'use client';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Chart Desk — the TradingView-style price surface, powered by OpenAlgo Charts
+// Chart Desk — THE full-screen charting studio, powered by OpenAlgo Charts
 // (npm openalgo-charts, Apache-2.0): full candles widget (top bar with symbol
 // search + interval pills + chart types, drawing rail with 90 tools, indicator
 // picker with 112 built-ins, objects/data/alerts panels, status line, replay,
-// crosshair, touch layout). The deep product loops:
+// crosshair, touch layout).
+//
+// The shell chrome around the chart is OFF on this view (no topbar ticker
+// strip, no breadcrumb header, no view header strip, no page footer) — the
+// whole viewport is the studio:
+//
+//   ┌──────────────────────────────────────────────┐
+//   │  the BIG OpenAlgoCharts price surface        │  ← the widget's own topbar
+//   │  (candles · studies · drawings · replay)     │     IS the toolbar
+//   ├──────────────────────────────────────────────┤
+//   │  Pine Editor | Backtest | Performance |      │  ← the script panel:
+//   │  Options | Library | Dataset                 │     backtesting +
+//   └──────────────────────────────────────────────┘     pinescript, below
+//
+// The deep product loops:
 //   • bars ride OUR OWN data plane (/api/chartdesk/bars: SQLite mirror → live)
 //   • every saved VolScript/Pine script becomes a registered study in the same
 //     picker — AI-written, hand-written or copied from TradingView all run here
-//   • a study's legend SOURCE button (hasSource) opens its code in the Script
-//     Lab editor — chart → editor in one click
-//   • the Script Lab editor pushes the running script onto this chart —
-//     editor → chart in one click
+//   • the script in the editor below compiles → it re-applies as a study on
+//     the chart above, live (code or input changes swap the study in place)
+//   • chart symbol/interval changes flow into the script dataset, so the
+//     backtest + performance below always run on the same bars as the chart
+//   • a study's legend SOURCE button (hasSource) opens its code in the pine
+//     editor directly below — chart → editor in one click, no view switch
 // ─────────────────────────────────────────────────────────────────────────────
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChartCandlestick, Sparkles, Braces, FileCode2 } from 'lucide-react';
-import { create } from 'zustand';
-import { setPersistedString } from '@/hooks/use-persisted-state';
-import { useScriptLab } from '@/stores/scriptlab-store';
+import { ChartCandlestick, Sparkles } from 'lucide-react';
+import { useScriptLab, rehydrateScriptLab, SCRIPTLAB_TFS } from '@/stores/scriptlab-store';
+import { useCopilot } from '@/stores/copilot-store';
 import { BUILTIN_SCRIPTS, defaultScript } from '@/lib/scriptlang/library';
-import { CHART_TFS, SYMBOL_CATALOG, createVolosFeed } from './volos-feed';
-import { getRegisteredScript, registerVolScript, slugifyScript } from './volscript-bridge';
-
-// ── chartdesk store (non-persisted UI state; the widget persists its own) ─────
-
-interface ChartDeskState {
-  symbol: string;
-  tf: string;
-  status: string;
-  scripts: string[]; // registered script names
-  /** a script pushed while the chart was unmounted — added on next mount */
-  pending: { code: string; name: string } | null;
-  setDataset: (d: { symbol?: string; tf?: string }) => void;
-  setStatus: (s: string) => void;
-  pushScriptName: (name: string) => void;
-  setPending: (p: { code: string; name: string } | null) => void;
-}
-
-export const useChartDesk = create<ChartDeskState>((set) => ({
-  symbol: 'BTC',
-  tf: '1h',
-  status: 'connecting…',
-  scripts: [],
-  pending: null,
-  setDataset: (d) => set((s) => ({ symbol: d.symbol ?? s.symbol, tf: d.tf ?? s.tf })),
-  setStatus: (status) => set({ status }),
-  pushScriptName: (name) =>
-    set((s) => ({ scripts: s.scripts.includes(name) ? s.scripts : [...s.scripts, name] })),
-  setPending: (pending) => set({ pending }),
-}));
-
-// ── the widget handle Script Lab pushes scripts onto ─────────────────────────
-
-export interface ChartDeskHandle {
-  addScriptToChart: (code: string, name?: string) => string | null;
-  setSymbol: (symbol: string) => void;
-}
-
-let handle: ChartDeskHandle | null = null;
-export function setChartDeskHandle(h: ChartDeskHandle | null) {
-  handle = h;
-}
-export function getChartDeskHandle(): ChartDeskHandle | null {
-  return handle;
-}
-
-/** one-click "open this script's code in the editor" — chart → Script Lab. */
-export function openScriptInEditor(descriptorId: string) {
-  const script = getRegisteredScript(descriptorId);
-  const lab = useScriptLab.getState();
-  if (script) {
-    lab.loadScript({ name: script.name, code: script.code, category: 'trend', description: 'from the Chart Desk' });
-  }
-  setPersistedString('volos-view', 'scriptlab');
-}
-
-/** one-click "put this script on the price chart" — Script Lab → chart desk.
- *  Works even when the chart is unmounted: the script is queued and the
- *  Chart Desk adds it the moment it boots. */
-export function pushScriptToChart(code: string, name?: string) {
-  if (handle?.addScriptToChart(code, name)) {
-    setPersistedString('volos-view', 'chartdesk');
-    return 'pushed' as string | null;
-  }
-  useChartDesk.getState().setPending({ code, name: name ?? 'Script' });
-  setPersistedString('volos-view', 'chartdesk');
-  return 'queued';
-}
+import { CHART_TFS, createVolosFeed } from './volos-feed';
+import { registerVolScript, slugifyScript } from './volscript-bridge';
+import { useChartDesk, setChartDeskHandle, openScriptInEditor } from './chart-push';
+import { ScriptPanel, SplitDivider } from '@/components/terminal/scriptlab/script-panel';
 
 // ── the view ──────────────────────────────────────────────────────────────────
 
 export function PriceChartView() {
   const store = useChartDesk();
-  const { symbol, tf, status, scripts } = store;
+  const { symbol, tf, status } = store;
   const hostRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
   const [libError, setLibError] = useState<string | null>(null);
   const registeredRef = useRef(false);
+
+  // the studio reuses the scriptlab store: the panel below is store-driven and
+  // the chart/panel split + collapse + active tab persist with it
+  const chartSplitPct = useScriptLab((s) => s.chartSplitPct);
+  const bottomCollapsed = useScriptLab((s) => s.bottomCollapsed);
+  const scriptName = useScriptLab((s) => s.scriptName);
+  const scriptCode = useScriptLab((s) => s.scriptCode);
+  const inputs = useScriptLab((s) => s.inputs);
+  const result = useScriptLab((s) => s.result);
+
+  // the widget's chart API once booted (for live study swaps), and the live
+  // instance of the editor's script currently applied to the chart
+  const registerFnRef = useRef<((d: never) => void) | null>(null);
+  const chartApiRef = useRef<{
+    addIndicator: (id: string, settings?: Record<string, unknown>) => { id: string };
+    removeIndicator: (instanceId: string) => boolean;
+  } | null>(null);
+  const appliedRef = useRef<{ id: string; instance: string } | null>(null);
+  const lastSigRef = useRef<string | null>(null);
+
+  const copilot = useCopilot();
+
+  // studio mount: restore the persisted script state + bars (the panel below
+  // is store-driven), and stop any replay tape left running by the standalone
+  // Script Lab view (this studio has no scriptlab-tape controls — the widget's
+  // own bar replay covers the chart).
+  const booted = useRef(false);
+  useEffect(() => {
+    if (booted.current) return;
+    booted.current = true;
+    rehydrateScriptLab();
+    void useScriptLab.getState().fetchUserScripts();
+    void useScriptLab.getState().refreshBars();
+    if (useScriptLab.getState().replayActive) useScriptLab.getState().exitReplay();
+  }, []);
 
   // register the builtin script library + the user's saved scripts + the
   // editor draft (REGISTRATION ONLY — descriptors must exist in the registry
@@ -191,7 +178,8 @@ export function PriceChartView() {
           on: (e: string, cb: (p: { symbol?: string; interval?: string }) => void) => void;
           ready: Promise<void>;
           chart: {
-            addIndicator: (id: string) => unknown;
+            addIndicator: (id: string, settings?: Record<string, unknown>) => { id: string };
+            removeIndicator: (instanceId: string) => boolean;
             on: (e: string, cb: (p: { indicatorId?: string }) => void) => void;
           };
           setSymbol: (s: string) => void;
@@ -205,16 +193,17 @@ export function PriceChartView() {
         w.on('interval', (p) => {
           if (p?.interval) store.setDataset({ tf: p.interval });
         });
-        // the deep loop: a study's SOURCE button opens its code in the editor
+        // the deep loop: a study's SOURCE button opens its code in the pine
+        // editor directly below (same studio — no view switch)
         w.chart.on('indicatorSource', (p) => {
           if (p?.indicatorId?.startsWith('volscript:')) openScriptInEditor(p.indicatorId);
         });
 
-        // expose the handle the Script Lab pushes scripts through
+        // expose the handle the editor / AI desk pushes scripts through
         setChartDeskHandle({
           addScriptToChart: (code, name) => {
             try {
-              const title = name ?? code.match(/(?:indicator|strategy)\("([^"]+)"/)?.[1] ?? 'Script';
+              const title = name ?? code.match(/(?:indicator|strategy)\("([^"]+)"\)/)?.[1] ?? 'Script';
               const id = `volscript:${slugifyScript(title)}`;
               registerVolScript(core.registerIndicator as never, id, title, code);
               store.pushScriptName(title);
@@ -234,9 +223,14 @@ export function PriceChartView() {
         // editor draft and the pending push — so the widget's saved-layout
         // restore (which runs while `ready` settles) finds them in the
         // registry instead of dropping them as "unavailable study"
-        const editorScript = await registerAllScripts(core.registerIndicator as never);
+        await registerAllScripts(core.registerIndicator as never);
         const pending = useChartDesk.getState().pending;
         useChartDesk.getState().setPending(null);
+
+        // keep the chart API + register fn for live study swaps from the
+        // sync effect below
+        registerFnRef.current = core.registerIndicator as never;
+        chartApiRef.current = w.chart;
 
         // the persisted layout + FIRST bar load must land before studies can
         // be ADDED (a chart without series drops them)
@@ -246,22 +240,26 @@ export function PriceChartView() {
           /* storage refused — defaults are up, studies can still be added */
         }
 
-        // add the live instances: the pending push, then the editor draft
-        const titleOf = (code: string, fallbackName?: string) =>
-          fallbackName || code.match(/(?:indicator|strategy)\("([^"]+)"\)/)?.[1] || 'Script';
+        // add the pending push as a live instance (the editor draft's study
+        // is applied by the sync effect the moment it compiles — tracked, so
+        // it swaps in place on later edits instead of stacking)
         if (pending) {
           try {
-            w.chart.addIndicator(`volscript:${slugifyScript(titleOf(pending.code, pending.name))}`);
+            const title = pending.name || pending.code.match(/(?:indicator|strategy)\("([^"]+)"\)/)?.[1] || 'Script';
+            const id = `volscript:${slugifyScript(title)}`;
+            const api = w.chart.addIndicator(id);
+            appliedRef.current = { id, instance: api.id };
           } catch {
             /* compile error — the study's data status shows it */
           }
         }
-        if (editorScript && !pending) {
-          try {
-            w.chart.addIndicator(`volscript:${slugifyScript(titleOf(editorScript.code, editorScript.name))}`);
-          } catch {
-            /* compile error — the editor shows it */
-          }
+
+        // the widget restores its own persisted dataset — surface it in the
+        // store so the script dataset below follows the chart
+        try {
+          store.setDataset({ symbol: w.symbol().toUpperCase().slice(0, 10), tf: w.interval() });
+        } catch {
+          /* default dataset is up */
         }
 
         if (!dead) {
@@ -285,56 +283,78 @@ export function PriceChartView() {
     };
   }, []);
 
+  // ── the chart is the source of truth for the dataset: symbol/interval ──────
+  // changes flow into the script dataset, so the backtest + performance below
+  // always run on the same bars the chart is showing.
+  useEffect(() => {
+    const lab = useScriptLab.getState();
+    if (lab.symbol !== symbol || lab.tf !== tf) {
+      lab.setDataset({ symbol, tf: tf as (typeof SCRIPTLAB_TFS)[number] });
+      void lab.refreshBars();
+    }
+  }, [symbol, tf]);
+
+  // ── the deep loop: a script that compiles in the editor below applies ──────
+  // as a study on the chart above. Code/name/input changes re-register the
+  // descriptor and swap the live instance in place; dataset-only reruns (same
+  // script) leave the chart study alone — it follows the chart's own bars.
+  useEffect(() => {
+    if (!ready || !registerFnRef.current || !chartApiRef.current) return;
+    if (!result?.ok || !scriptCode) return;
+    const title = scriptName || result.title || 'Script';
+    const id = `volscript:${slugifyScript(title)}`;
+    const sig = `${id}|${scriptCode}|${JSON.stringify(inputs)}`;
+    if (sig === lastSigRef.current) return;
+    lastSigRef.current = sig;
+    try {
+      registerVolScript(registerFnRef.current as never, id, title, scriptCode);
+      const chart = chartApiRef.current;
+      // swap the live instance so the new calc closure takes effect
+      if (appliedRef.current && appliedRef.current.id === id) {
+        try {
+          chart.removeIndicator(appliedRef.current.instance);
+        } catch {
+          /* already gone */
+        }
+      }
+      const api = chart.addIndicator(id, inputs as Record<string, unknown>);
+      appliedRef.current = { id, instance: api.id };
+      store.pushScriptName(title);
+    } catch {
+      /* compile error — the editor's status strip shows it */
+    }
+  }, [result, ready, scriptName, scriptCode, inputs]);
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {/* header strip */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-800/70 bg-zinc-950/60 px-3 py-1.5">
-        <ChartCandlestick className="h-3.5 w-3.5 text-teal-400" />
-        <span className="text-[11px] font-bold tracking-tight text-zinc-100">
-          Chart<span className="text-teal-400">Desk</span>
-        </span>
-        <span className="text-[8px] font-semibold uppercase tracking-[0.16em] text-zinc-500">
-          openalgo charts · tradingview-style · candles · 112 indicators · 90 drawing tools · pine/volscript studies
-        </span>
-        <span className="ml-1 rounded-full bg-teal-950/60 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-teal-300 ring-1 ring-teal-500/30">
-          {symbol} · {tf}
-        </span>
-        {status && (
-          <span
-            className={`rounded-full px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-wider ring-1 ${
-              status === 'live'
-                ? 'bg-emerald-950/60 text-emerald-300 ring-emerald-500/30'
-                : 'bg-zinc-900 text-zinc-400 ring-zinc-700/60'
-            }`}
-          >
+    <div ref={workspaceRef} className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#04060a]">
+      {/* ── the BIG chart — the widget's own topbar IS the toolbar ─────────── */}
+      <div
+        className={`relative min-h-[280px] overflow-hidden ${bottomCollapsed ? 'flex-1' : 'flex-none'}`}
+        style={bottomCollapsed ? undefined : { height: `${chartSplitPct}%` }}
+      >
+        <div ref={hostRef} className="h-full w-full" />
+
+        {/* floating AI copilot chip — the shell topbar is off on this view */}
+        <button
+          onClick={copilot.toggle}
+          title="AI Copilot — the agentic research desk"
+          className={`absolute right-3 top-14 z-10 flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[9px] font-semibold uppercase tracking-wider backdrop-blur transition ${
+            copilot.open
+              ? 'border-violet-500/60 bg-violet-950/70 text-violet-200 shadow-[0_0_14px_rgba(139,92,246,0.25)]'
+              : 'border-zinc-700/60 bg-zinc-950/70 text-zinc-400 hover:border-violet-700/60 hover:text-violet-300'
+          }`}
+        >
+          <Sparkles className="h-3 w-3" />
+          ai copilot
+        </button>
+
+        {/* connectivity guard while the feed warms up */}
+        {ready && status && status !== 'live' && (
+          <span className="absolute bottom-2 left-2 z-10 rounded-md border border-zinc-800 bg-zinc-950/90 px-2 py-0.5 font-mono text-[9px] text-zinc-400">
             {status}
           </span>
         )}
-        {scripts.length > 0 && (
-          <span
-            className="flex items-center gap-1 rounded-full bg-violet-950/60 px-1.5 py-0.5 text-[8.5px] font-bold text-violet-300 ring-1 ring-violet-500/30"
-            title={scripts.join(' · ')}
-          >
-            <Braces className="h-2.5 w-2.5" />
-            {scripts.length} volscript stud{scripts.length === 1 ? 'y' : 'ies'}
-          </span>
-        )}
-        <span className="ml-auto flex items-center gap-2 font-mono text-[8px] text-zinc-600">
-          <span className="flex items-center gap-1 rounded border border-zinc-800 px-1 py-0.5" title="the AI writes any indicator or strategy — Script Lab → AI Script Desk">
-            <Sparkles className="h-2.5 w-2.5 text-violet-400" /> ai codegen → script lab
-          </span>
-          <span className="flex items-center gap-1 rounded border border-zinc-800 px-1 py-0.5" title="a study's legend ⌥ source button opens its code in the editor">
-            <FileCode2 className="h-2.5 w-2.5 text-teal-400" /> source button → editor
-          </span>
-          <span className="flex items-center gap-1 rounded border border-zinc-800 px-1 py-0.5" title="24 USDT-perps in the symbol box — type to search">
-            {SYMBOL_CATALOG.length} symbols
-          </span>
-        </span>
-      </div>
 
-      {/* the chart */}
-      <div className="relative min-h-0 flex-1">
-        <div ref={hostRef} className="h-full w-full" />
         {!ready && !libError && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#04060a] text-zinc-500">
             <ChartCandlestick className="h-6 w-6 animate-pulse text-teal-400/70" />
@@ -349,6 +369,12 @@ export function PriceChartView() {
           </div>
         )}
       </div>
+
+      {/* the draggable divider between the chart and the script panel */}
+      <SplitDivider containerRef={workspaceRef} />
+
+      {/* ── backtesting + pinescript, below the chart: the unified panel ──── */}
+      <ScriptPanel />
     </div>
   );
 }

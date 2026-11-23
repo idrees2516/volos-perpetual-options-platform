@@ -1,0 +1,88 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Chart Desk push channel — the chartdesk UI store + the widget handle the
+// Script Lab (and the studio's own panel below the chart) talks to.
+//
+// Deliberately a SEPARATE module from price-chart-view: the Chart Desk studio
+// now embeds the Script Lab panel components (editor/backtest/performance),
+// and the editor imports pushScriptToChart — keeping both in the view would
+// create an import cycle (view → panel → editor → view). This module sits at
+// the bottom of the graph and everyone imports it.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { create } from 'zustand';
+import { setPersistedString } from '@/hooks/use-persisted-state';
+import { useScriptLab } from '@/stores/scriptlab-store';
+import { getRegisteredScript } from './volscript-bridge';
+
+// ── chartdesk store (non-persisted UI state; the widget persists its own) ─────
+
+interface ChartDeskState {
+  symbol: string;
+  tf: string;
+  status: string;
+  scripts: string[]; // registered script names
+  /** a script pushed while the chart was unmounted — added on next mount */
+  pending: { code: string; name: string } | null;
+  setDataset: (d: { symbol?: string; tf?: string }) => void;
+  setStatus: (s: string) => void;
+  pushScriptName: (name: string) => void;
+  setPending: (p: { code: string; name: string } | null) => void;
+}
+
+export const useChartDesk = create<ChartDeskState>((set) => ({
+  symbol: 'BTC',
+  tf: '1h',
+  status: 'connecting…',
+  scripts: [],
+  pending: null,
+  setDataset: (d) => set((s) => ({ symbol: d.symbol ?? s.symbol, tf: d.tf ?? s.tf })),
+  setStatus: (status) => set({ status }),
+  pushScriptName: (name) =>
+    set((s) => ({ scripts: s.scripts.includes(name) ? s.scripts : [...s.scripts, name] })),
+  setPending: (pending) => set({ pending }),
+}));
+
+// ── the widget handle Script Lab pushes scripts onto ─────────────────────────
+
+export interface ChartDeskHandle {
+  addScriptToChart: (code: string, name?: string) => string | null;
+  setSymbol: (s: string) => void;
+}
+
+let handle: ChartDeskHandle | null = null;
+export function setChartDeskHandle(h: ChartDeskHandle | null) {
+  handle = h;
+}
+export function getChartDeskHandle(): ChartDeskHandle | null {
+  return handle;
+}
+
+/** one-click "open this script's code in the editor" — chart → the pine editor.
+ *  In the Chart Desk studio the editor is the panel right below the chart, so
+ *  the code opens in place; only when the studio is NOT mounted does it fall
+ *  back to switching over to the standalone Script Lab view. */
+export function openScriptInEditor(descriptorId: string) {
+  const script = getRegisteredScript(descriptorId);
+  const lab = useScriptLab.getState();
+  if (script) {
+    lab.loadScript({ name: script.name, code: script.code, category: 'trend', description: 'from the Chart Desk' });
+  }
+  if (getChartDeskHandle()) {
+    lab.setBottomTab('editor');
+  } else {
+    setPersistedString('volos-view', 'scriptlab');
+  }
+}
+
+/** one-click "put this script on the price chart" — editor → chart.
+ *  Works even when the chart is unmounted: the script is queued and the
+ *  Chart Desk adds it the moment it boots. */
+export function pushScriptToChart(code: string, name?: string) {
+  if (handle?.addScriptToChart(code, name)) {
+    setPersistedString('volos-view', 'chartdesk');
+    return 'pushed' as string | null;
+  }
+  useChartDesk.getState().setPending({ code, name: name ?? 'Script' });
+  setPersistedString('volos-view', 'chartdesk');
+  return 'queued';
+}

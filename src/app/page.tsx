@@ -53,11 +53,12 @@ function Terminal() {
   }, []);
 
   return (
-    // fixed terminal shell: topbar + scrollable workspace + footer, all inside
-    // the viewport (h-dvh) — every view scrolls internally, the footer always
-    // sits at the bottom and never floats over content.
+    // fixed terminal shell: topbar + workspace, all inside the viewport
+    // (h-dvh) — every view scrolls internally. On the Chart Desk studio the
+    // topbar ticker strip is OFF and the page footer is gone everywhere —
+    // the whole viewport belongs to the chart + the script panel below it.
     <div className="flex flex-col overflow-hidden bg-[#05070a] text-zinc-200" style={{ height: '100dvh' }}>
-      <TopBar />
+      {view !== 'chartdesk' && <TopBar />}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Workbench view={view} onView={(v) => setView(v)} collapsed={railCollapsed} onToggleCollapsed={toggleRail}>
           {view === 'strategies' && <StrategiesView onOpenTrade={() => setView('trade')} />}
@@ -75,22 +76,6 @@ function Terminal() {
         </Workbench>
         <CopilotPanel view={view} onView={setView} />
       </div>
-      <footer className="border-t border-zinc-800/60 px-4 py-2.5">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 text-[9px] text-zinc-600">
-          <p>
-            VolOS — perpetual options terminal. Real prices: Binance · Bybit · OKX · Deribit index. Research prototype, not investment advice.
-          </p>
-          <p className="font-mono">
-            rust engine: axum · clob · svi · everlasting · 131 strategies/25 legs &nbsp;|&nbsp; script lab: volscript · pine-style indicators & strategies · backtests · ai codegen &nbsp;|&nbsp; mental models: course-map · 3D surfaces · bsm/greeks · svi/dupire/varswap · exotics zoo · gamma scalper &nbsp;|&nbsp; quant lab: volquant native ·
-            deribit chain · gex · iv/pdf · sse tape · perps &nbsp;|&nbsp; gamma lab: gex ·
-            vex · dealer positioning · flow · 0dte &nbsp;|&nbsp; order flow: heatmap · absorption/iceberg · venue comparison ·
-            session levels · liquidations &nbsp;|&nbsp; forecast: conformal intervals on flow bars · flowx/ensemble/ar/theta ·
-            cross-validated coverage &nbsp;|&nbsp; venues: deribit · bybit · okx · aevo · paradex ·
-            derive · binance · hyperliquid · lighter &nbsp;|&nbsp; ai desk: vercel ai sdk · 6 agents · glm
-            &nbsp;|&nbsp; frontend: next.js 16.3.4
-          </p>
-        </div>
-      </footer>
       <MarketSpotBridge />
       <CopilotContextBridge view={view} />
     </div>

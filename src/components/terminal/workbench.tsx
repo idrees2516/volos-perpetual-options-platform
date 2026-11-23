@@ -124,8 +124,11 @@ export function Workbench({ view, onView, collapsed, onToggleCollapsed, children
       />
 
       {/* ── CENTER · active workspace ─────────────────────────────────────── */}
+      {/* the Chart Desk studio gets the whole viewport: no breadcrumb header —
+          the chart's own topbar IS the toolbar and everything below it is the
+          script panel (backtesting + pinescript) */}
       <section className="flex min-w-0 flex-1 flex-col">
-        <BreadcrumbHeader view={view} />
+        {view !== 'chartdesk' && <BreadcrumbHeader view={view} />}
         {view === 'scriptlab' || view === 'chartdesk' || view === 'studio' ? (
           <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
         ) : (
