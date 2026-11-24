@@ -457,3 +457,16 @@ Work Log:
 
 Stage Summary:
 - The reference platform's Quant 2.0 loop is now VolOS's: describe a strategy → the desk writes it verified → the backtest runs under the chart → the AI Loop autonomously improves it against trader-set criteria with in-sample/out-of-sample validation and curve-fit rejection → the winning variant applies back to the chart; probability reports answer market questions with confidence ranges and become indicators in one click; Monte Carlo + prop-firm challenges stress the result — the whole idea-to-validated-strategy pipeline inside the one studio.
+
+---
+Task ID: 24
+Agent: main (Z.ai)
+Task: "replicate same functionalities as quant 2 here and make one gif of it" (continuation: AIO strategy × Quant 2.0 live test, InstaBox/GitHub upload)
+
+Work Log:
+- GIF OF THE QUANT 2.0 PIPELINE (docs/assets/quant2-captures/quant2-ai-backtest-loop-demo.gif + download/quant2-ai-backtest-loop-demo.gif): one 47s looping GIF (900x534, 295 frames, ~10MB) recorded LIVE through the real pipeline — the Chart Desk studio booting with the AIO Toolkit study on BTC 4h live bars, the AI Loop criteria (PF 1.3 · WR 45 · DD 15 · trades 20, 60% in-sample), a fresh real-Z.ai campaign running in front of the camera (11 attempts: AI variants + input tuning; this run's best #6 "Tune Donchian RSI Mean Reversion (35/7)" score 89 · +33.0% in / +9.8% out · 37 trades vs the baseline's 6), the best-card verdict + in/out criteria table, apply-to-chart (glance chip flips to +45.46% · 37 trades), the Monte Carlo simulation (1000 resampled paths: P(profit) 80.7%, P95-P99 DD, risk of ruin, streaks, fan chart), and the full backtest finale — segment-aware speed (boot 5x, loop 3.6x, verdicts 2-3x), caption bar per segment, ffmpeg two-pass palette GIF (the single-command split filter graph deadlocks on concat image streams — palettegen and paletteuse must run as separate passes)
+- build tooling: scripts/make-quant2-gif.py (extraction → PIL captions → concat durations → two-pass palette); VLM-verified 5 key frames (charts, loop panel, best card, fan chart, finale all render, captions readable)
+- regression re-verified before recording: 30/30 vitest (aio-quant2 11, aio-port 9, backtest-loop 10)
+
+Stage Summary:
+- The Quant 2.0 replication now has its movie: a single GIF walking the whole loop — criteria in, autonomous AI campaign, walk-forward verdict, apply-to-chart, Monte Carlo stress, final backtest — recorded from the live product with the user's own strategy as the baseline.
