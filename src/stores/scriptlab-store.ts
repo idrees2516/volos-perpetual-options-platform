@@ -24,6 +24,7 @@ import type { RunResult, ScriptBar } from '@/lib/scriptlang/types';
 import type { LoopJobPublic, LoopCriteria } from '@/lib/ai/backtest-loop';
 import { DEFAULT_LOOP_CRITERIA } from '@/lib/scriptlang/walkforward';
 import type { McMethod } from '@/lib/scriptlang/montecarlo';
+import type { StudyStats } from '@/lib/scriptlang/study';
 
 /** The tabs of the panel that lives directly below the chart. */
 export type BottomTab = 'editor' | 'backtest' | 'performance' | 'simulation' | 'loop' | 'library' | 'options' | 'data' | 'ai';
@@ -38,11 +39,25 @@ export interface UserScript {
   updatedAt: string;
 }
 
+/** payload the AI desk renders as a probability report card */
+export interface StudyCardData {
+  title: string;
+  question: string;
+  code: string;
+  horizonBars: number;
+  symbol: string;
+  tf: string;
+  bars: number;
+  stats: StudyStats;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   code?: string;
+  /** probability report card (study mode) */
+  study?: StudyCardData;
   ts: number;
 }
 
@@ -189,6 +204,11 @@ interface ScriptLabState {
    * lands in the chat with an Apply button unless autoApply is forced.
    */
   aiResolve: (mode: 'translate' | 'fix', opts?: { source?: string; autoApply?: boolean }) => Promise<void>;
+
+  /** study mode: a market question → probability report card (verified code) */
+  aiStudy: (question: string) => Promise<void>;
+  /** remove a chat message (the report card's delete button) */
+  deleteChatMessage: (id: string) => void;
 
   fetchUserScripts: () => Promise<void>;
   saveScript: () => Promise<string | null>;
@@ -451,6 +471,63 @@ export const useScriptLab = create<ScriptLabState>()(
         set({ chat: chat.slice(-60) });
       },
       setAiBusy: (b) => set({ aiBusy: b }),
+
+      // ── study mode: question → probability report ─────────────────────
+      aiStudy: async (question) => {
+        const q = question.trim();
+        if (!q) return;
+        const { symbol, tf, limit, bars } = get();
+        get().pushChat({ role: 'user', text: q });
+        set({ aiBusy: true });
+        try {
+          const res = await fetch('/api/scriptlab/study', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              question: q,
+              symbol,
+              tf,
+              limit: Math.min(limit, bars?.length ?? limit),
+            }),
+          });
+          const j = (await res.json()) as {
+            ok?: boolean;
+            title?: string;
+            question?: string;
+            code?: string;
+            horizonBars?: number;
+            study?: StudyStats;
+            narration?: string;
+            symbol?: string;
+            tf?: string;
+            bars?: number;
+            error?: { message?: string };
+          };
+          if (!j.ok || !j.study || !j.code) throw new Error(j.error?.message ?? 'study failed');
+          get().pushChat({
+            role: 'assistant',
+            text: j.narration ?? '',
+            study: {
+              title: j.title ?? 'Study',
+              question: j.question ?? q,
+              code: j.code,
+              horizonBars: j.horizonBars ?? 8,
+              symbol: j.symbol ?? symbol,
+              tf: j.tf ?? tf,
+              bars: j.bars ?? 0,
+              stats: j.study,
+            },
+          });
+        } catch (e) {
+          get().pushChat({ role: 'assistant', text: e instanceof Error ? e.message : 'study failed' });
+        } finally {
+          set({ aiBusy: false });
+        }
+      },
+
+      deleteChatMessage: (id) => {
+        set({ chat: get().chat.filter((m) => m.id !== id) });
+      },
 
       // ── AI Backtest Loop ──────────────────────────────────────────────
       setLoopConfig: (patch) => {
