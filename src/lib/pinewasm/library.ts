@@ -27,6 +27,9 @@ export type PineLibraryScript = {
   kind: "indicator" | "strategy";
   description: string;
   code: string;
+  /** The timeframe this system was BUILT for (from its video) — opening it
+   *  switches the chart + dataset so it backtests on its native bars. */
+  preferredTf?: "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
   /** Provenance: the TradeIQ video(s) this script came from. */
   source?: {
     videoId: string;

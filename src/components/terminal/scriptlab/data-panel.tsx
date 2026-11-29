@@ -65,7 +65,7 @@ export function DataPanel() {
       {/* timeframe */}
       <div>
         <p className="mb-1 text-[8px] font-bold uppercase tracking-[0.14em] text-zinc-600">timeframe</p>
-        <div className="grid grid-cols-6 gap-1">
+        <div className="grid grid-cols-7 gap-1">
           {SCRIPTLAB_TFS.map((t) => (
             <button
               key={t}

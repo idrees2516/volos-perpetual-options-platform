@@ -121,7 +121,7 @@ const QUICK_PROMPTS = [
 export function AiPanel() {
   const {
     chat, aiBusy, aiResolveBusy, aiDiagnostics, aiSend, aiStudy, loadScript, rerun, bars, symbol, tf, scriptCode, scriptName, result,
-    loopJob, loopStarting, startLoop, setBottomTab,
+    loopJob, loopStarting, startLoop, setOptimizeView,
   } = useScriptLab();
   const [prompt, setPrompt] = useState('');
   /** when true the textarea holds Pine source, and Enter → verified translate */
@@ -178,8 +178,8 @@ export function AiPanel() {
   // study cards also land here — hoisted above the JSX so StudyCard can use it
 
   const runLoopFromChat = () => {
-    // "⚡ backtest loop" — jump to the loop tab and start improving
-    setBottomTab('loop');
+    // "⚡ backtest loop" — jump to the Optimize tab's AI-loop view and start improving
+    setOptimizeView('loop');
     void startLoop();
   };
 

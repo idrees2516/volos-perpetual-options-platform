@@ -220,6 +220,7 @@ export function PriceChartView() {
             on: (e: string, cb: (p: { indicatorId?: string }) => void) => void;
           };
           setSymbol: (s: string) => void;
+          setInterval: (code: string) => void;
           symbol: () => string;
           interval: () => string;
         };
@@ -293,6 +294,14 @@ export function PriceChartView() {
           setSymbol: (s) => {
             w.setSymbol(s);
             store.setDataset({ symbol: s });
+          },
+          setInterval: (tf) => {
+            try {
+              w.setInterval(tf);
+            } catch {
+              /* unknown interval pill — the store still moves below */
+            }
+            store.setDataset({ tf });
           },
         });
 

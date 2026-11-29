@@ -8,6 +8,7 @@ export const SCALPING_SCRIPTS: PineLibraryScript[] = [
     name: "Scalping Combo 1m",
     category: "tradeiq-scalping",
     kind: "strategy",
+    preferredTf: "1m",
     description: "The winner pattern from 13,608 tested 1m/5m scalping combos (video 13): fast EMA + Stochastic trigger inside the kill-zone window, tight 1.5 ATR stop, 2 ATR target.",
     source: { videoId: "rh6UC4TlNnU", title: "I Tested 13,608 Scalping Strategies (1 & 5 Minute Chart)", date: "2026-11-18", original: "TradeIQ scalping sweep" },
     code: `//@version=6
@@ -44,6 +45,7 @@ plotshape(inSession and trendUp and trigger, "Entry", style=shape.triangleup, lo
     name: "Inside Bar Breakout",
     category: "tradeiq-scalping",
     kind: "strategy",
+    preferredTf: "1h",
     description: "Video 32: the inside-bar strategy tested on every timeframe — 'only one works': 1h mother-bar breakout entries, stop at the mother's extreme, structure exit.",
     source: { videoId: "XxkGarXL3CM", title: "I Backtested the Inside Bar Strategy on Every Timeframe — Only One Works", date: "2026-11-08", original: "Inside bar · TradeIQ" },
     code: `//@version=6
@@ -71,6 +73,7 @@ barcolor(insideBar ? color.new(color.purple, 0) : na, title="Inside bars")
     name: "Opening Range Breakout",
     category: "tradeiq-scalping",
     kind: "strategy",
+    preferredTf: "1h",
     description: "The 'Ultimate Opening Range Breakout' from video 5 — first-30-minute range, breakout with the trend, stop at the range mid, target 1x range height.",
     source: { videoId: "JNcrMiV-Zjc", title: "9 TradingView Indicators You Need for 2027", date: "2026-11-25", original: "Ultimate ORB · community" },
     code: `//@version=6
@@ -111,6 +114,7 @@ bgcolor(inRange ? color.new(color.blue, 93) : na)
     name: "Fear & Greed Scalper",
     category: "tradeiq-scalping",
     kind: "strategy",
+    preferredTf: "5m",
     description: "Video 37: the free fear & greed indicator for scalping (funding-rate sentiment proxy) — extreme fear + reversal candle = long; best settings and 3 setups from the video.",
     source: { videoId: "T7RDlALE_ig", title: "The FREE Fear & Greed Indicator for Scalping (Best Settings + 3 Strategies)", date: "2026-11-01", original: "Fear & Greed · TradeIQ (free)" },
     code: `//@version=6
