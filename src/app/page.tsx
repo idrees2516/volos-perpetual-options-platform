@@ -104,11 +104,12 @@ const TradeView = lazyNamed<{ onOpenBuilder: () => void }>(() => import('@/compo
 const PaperView = lazyNamed<object>(() => import('@/components/terminal/paper-view'), 'PaperView');
 const ScriptLabView = lazyNamed<object>(() => import('@/components/terminal/scriptlab/scriptlab-view'), 'ScriptLabView');
 const PriceChartView = lazyNamed<object>(() => import('@/components/terminal/chartdesk/price-chart-view'), 'PriceChartView');
+const PineLabView = lazyNamed<object>(() => import('@/components/terminal/pine/pine-lab-view'), 'PineLabView');
 
 const CopilotPanel = lazyNamed<{ view: ViewId; onView: (v: ViewId) => void }>(() => import('@/components/terminal/copilot/copilot-panel'), 'CopilotPanel');
 import { MarketSpotBridge, CopilotContextBridge } from '@/components/terminal/copilot/copilot-bridges';
 
-const VALID_VIEWS: ViewId[] = ['strategies', 'models', 'studio', 'gamma', 'quant', 'orderflow', 'forecast', 'chain', 'trade', 'paper', 'scriptlab', 'chartdesk'];
+const VALID_VIEWS: ViewId[] = ['strategies', 'models', 'studio', 'gamma', 'quant', 'orderflow', 'forecast', 'chain', 'trade', 'paper', 'scriptlab', 'chartdesk', 'pinelab'];
 
 function Terminal() {
   // The active workspace persisted as an external store — restored without a
@@ -129,7 +130,7 @@ function Terminal() {
     // the viewport (h-dvh) — every view scrolls internally, the footer always
     // sits at the bottom and never floats over content.
     <div className="flex flex-col overflow-hidden bg-[#05070a] text-zinc-200" style={{ height: '100dvh' }}>
-      <TopBar />
+      {view !== 'chartdesk' && <TopBar />}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Workbench view={view} onView={(v) => setView(v)} collapsed={railCollapsed} onToggleCollapsed={toggleRail}>
           <ViewErrorBoundary key={view} viewId={view}>
@@ -145,26 +146,11 @@ function Terminal() {
             {view === 'paper' && <PaperView />}
             {view === 'scriptlab' && <ScriptLabView />}
             {view === 'chartdesk' && <PriceChartView />}
+            {view === 'pinelab' && <PineLabView />}
           </ViewErrorBoundary>
         </Workbench>
         <CopilotPanel view={view} onView={setView} />
       </div>
-      <footer className="border-t border-zinc-800/60 px-4 py-2.5">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 text-[9px] text-zinc-600">
-          <p>
-            VolOS — perpetual options terminal. Real prices: Binance · Bybit · OKX · Deribit index. Research prototype, not investment advice.
-          </p>
-          <p className="font-mono">
-            rust engine: axum · clob · svi · everlasting · 131 strategies/25 legs &nbsp;|&nbsp; script lab: volscript · pine-style indicators & strategies · backtests · ai codegen &nbsp;|&nbsp; mental models: course-map · 3D surfaces · bsm/greeks · svi/dupire/varswap · exotics zoo · gamma scalper &nbsp;|&nbsp; quant lab: volquant native ·
-            deribit chain · gex · iv/pdf · sse tape · perps &nbsp;|&nbsp; gamma lab: gex ·
-            vex · dealer positioning · flow · 0dte &nbsp;|&nbsp; order flow: heatmap · absorption/iceberg · venue comparison ·
-            session levels · liquidations &nbsp;|&nbsp; forecast: conformal intervals on flow bars · flowx/ensemble/ar/theta ·
-            cross-validated coverage &nbsp;|&nbsp; venues: deribit · bybit · okx · aevo · paradex ·
-            derive · binance · hyperliquid · lighter &nbsp;|&nbsp; ai desk: vercel ai sdk · 6 agents · glm
-            &nbsp;|&nbsp; frontend: next.js 16.3.4
-          </p>
-        </div>
-      </footer>
       <MarketSpotBridge />
       <CopilotContextBridge view={view} />
     </div>

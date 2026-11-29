@@ -23,7 +23,7 @@ import { useDensity } from '@/stores/density-store';
 import { fmtNum } from '@/lib/format';
 import { LiveNum, LivePct } from '@/components/ui/live-num';
 
-export type ViewId = 'strategies' | 'gamma' | 'chain' | 'trade' | 'paper' | 'quant' | 'orderflow' | 'forecast' | 'scriptlab' | 'models' | 'studio' | 'chartdesk';
+export type ViewId = 'strategies' | 'gamma' | 'chain' | 'trade' | 'paper' | 'quant' | 'orderflow' | 'forecast' | 'scriptlab' | 'models' | 'studio' | 'chartdesk' | 'pinelab';
 
 export function TopBar() {
   const { market, connected, live, retry } = useMarket();

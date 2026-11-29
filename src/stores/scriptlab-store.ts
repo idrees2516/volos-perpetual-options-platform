@@ -8,6 +8,12 @@
 // results and the performance analytics. There is no separate backtesting
 // module; dataset, draft, run result, AI chat and user scripts persist to
 // localStorage like the rest of the terminal.
+//
+// Bar replay lives here too (EXPERIMENTAL): while replay is active the
+// visible dataset is bars.slice(0, replayIdx + 1) — the chart AND the script
+// engine only ever see the bars revealed so far, so indicators, strategies,
+// backtests and performance all replay bar-by-bar exactly like TradingView.
+// Replay state is deliberately transient (never persisted).
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { create } from 'zustand';
@@ -15,9 +21,13 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { runScript } from '@/lib/scriptlang/internal';
 import { defaultScript, SCRIPT_CATEGORIES } from '@/lib/scriptlang/library';
 import type { RunResult, ScriptBar } from '@/lib/scriptlang/types';
+import type { LoopJobPublic, LoopCriteria } from '@/lib/ai/backtest-loop';
+import { DEFAULT_LOOP_CRITERIA } from '@/lib/scriptlang/walkforward';
+import type { McMethod } from '@/lib/scriptlang/montecarlo';
+import type { StudyStats } from '@/lib/scriptlang/study';
 
 /** The tabs of the panel that lives directly below the chart. */
-export type BottomTab = 'editor' | 'backtest' | 'performance' | 'library' | 'data';
+export type BottomTab = 'editor' | 'backtest' | 'performance' | 'simulation' | 'loop' | 'library' | 'options' | 'data' | 'ai';
 
 export interface UserScript {
   id: string;
@@ -29,11 +39,25 @@ export interface UserScript {
   updatedAt: string;
 }
 
+/** payload the AI desk renders as a probability report card */
+export interface StudyCardData {
+  title: string;
+  question: string;
+  code: string;
+  horizonBars: number;
+  symbol: string;
+  tf: string;
+  bars: number;
+  stats: StudyStats;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   code?: string;
+  /** probability report card (study mode) */
+  study?: StudyCardData;
   ts: number;
 }
 
@@ -45,6 +69,23 @@ export const SCRIPTLAB_SYMBOLS = ['BTC', 'ETH', 'SOL'] as const;
 export const DEFAULT_CHART_SPLIT = 58;
 const SPLIT_MIN = 22;
 const SPLIT_MAX = 82;
+
+/** bar-replay playback speeds — ms per revealed bar (EXPERIMENTAL feature) */
+export const REPLAY_SPEEDS: { label: string; ms: number }[] = [
+  { label: '0.5×', ms: 1200 },
+  { label: '1×', ms: 500 },
+  { label: '2×', ms: 220 },
+  { label: '5×', ms: 80 },
+];
+
+/** the live playback timer — module-level so it survives store re-creation */
+let replayTimer: ReturnType<typeof setInterval> | null = null;
+
+/** slice bars to the replay cursor (identity when replay is off) */
+function replaySlice(bars: ScriptBar[] | null, active: boolean, idx: number): ScriptBar[] | null {
+  if (!bars || !active) return bars;
+  return bars.slice(0, Math.min(bars.length, Math.max(0, idx) + 1));
+}
 
 interface ScriptLabState {
   // dataset
@@ -77,9 +118,40 @@ interface ScriptLabState {
   /** set when a script is loaded from the library / AI / template — auto-reveals backtest results */
   autoShowBacktest: boolean;
 
+  // bar replay (EXPERIMENTAL — transient, never persisted)
+  replayActive: boolean;
+  /** index of the last revealed bar (0-based) */
+  replayIdx: number;
+  replayPlaying: boolean;
+  /** ms per revealed bar — one of REPLAY_SPEEDS */
+  replaySpeedMs: number;
+
   // AI
   chat: ChatMessage[];
   aiBusy: boolean;
+  /** the VERIFIED resolver (/api/scriptlab/ai/resolve) — compile-checked AI repair/translation */
+  aiResolveBusy: boolean;
+  /** issues the resolver fixed on its way to a clean compile (last resolve) */
+  aiDiagnostics: Array<{ round: number; line?: number; message: string }> | null;
+
+  // AI Backtest Loop (the "Quant 2.0" optimization loop)
+  loopCriteria: LoopCriteria;
+  /** in-sample share, 0.5-0.8 */
+  loopTrainPct: number;
+  /** improvement attempts after the baseline */
+  loopMaxAttempts: number;
+  /** free-form goal for the desk model */
+  loopGoal: string;
+  /** live job state (polled while running) */
+  loopJob: LoopJobPublic | null;
+  /** starting the job (POST in flight) */
+  loopStarting: boolean;
+
+  // Monte Carlo simulation config (the Simulation tab)
+  simMethod: McMethod;
+  simRuns: number;
+  simSeed: number;
+  simRuinDdPct: number;
 
   // user scripts
   userScripts: UserScript[];
@@ -100,10 +172,43 @@ interface ScriptLabState {
   resetChartSplit: () => void;
   toggleBottomCollapsed: () => void;
 
+  // bar replay (EXPERIMENTAL)
+  enterReplay: (idx?: number) => void;
+  exitReplay: () => void;
+  replayStep: (delta: number) => void;
+  replaySeek: (idx: number) => void;
+  replayTogglePlay: () => void;
+  replaySetSpeed: (ms: number) => void;
+  replayPlay: () => void;
+  replayPause: () => void;
+
   pushChat: (m: Omit<ChatMessage, 'id' | 'ts'>) => void;
   setAiBusy: (b: boolean) => void;
+
+  // AI Backtest Loop
+  setLoopConfig: (patch: { criteria?: Partial<LoopCriteria>; trainPct?: number; maxAttempts?: number; goal?: string }) => void;
+  startLoop: () => Promise<void>;
+  stopLoop: () => Promise<void>;
+  /** apply the loop's best variant to the chart + editor (the video's Add-to-chart) */
+  applyLoopBest: () => void;
+
+  // simulation
+  setSimConfig: (patch: { method?: McMethod; runs?: number; seed?: number; ruinDdPct?: number }) => void;
   /** the one AI desk action — shared by the AI panel and the editor's fix button */
   aiSend: (mode: 'generate' | 'explain' | 'improve' | 'translate' | 'fix', text?: string, useCurrentCode?: boolean) => Promise<void>;
+  /**
+   * The VERIFIED AI desk action: translate Pine (or repair the current script)
+   * through /api/scriptlab/ai/resolve — the server compiles each AI attempt on
+   * the live dataset and feeds errors back until it runs clean. 'fix' mode
+   * auto-applies the resolved script (it was broken a second ago); 'translate'
+   * lands in the chat with an Apply button unless autoApply is forced.
+   */
+  aiResolve: (mode: 'translate' | 'fix', opts?: { source?: string; autoApply?: boolean }) => Promise<void>;
+
+  /** study mode: a market question → probability report card (verified code) */
+  aiStudy: (question: string) => Promise<void>;
+  /** remove a chat message (the report card's delete button) */
+  deleteChatMessage: (id: string) => void;
 
   fetchUserScripts: () => Promise<void>;
   saveScript: () => Promise<string | null>;
@@ -138,15 +243,34 @@ export const useScriptLab = create<ScriptLabState>()(
       bottomCollapsed: false,
       autoShowBacktest: false,
 
+      replayActive: false,
+      replayIdx: 0,
+      replayPlaying: false,
+      replaySpeedMs: 500,
+
       chat: [],
       aiBusy: false,
+      aiResolveBusy: false,
+      aiDiagnostics: null,
+
+      loopCriteria: { ...DEFAULT_LOOP_CRITERIA },
+      loopTrainPct: 0.6,
+      loopMaxAttempts: 8,
+      loopGoal: '',
+      loopJob: null,
+      loopStarting: false,
+
+      simMethod: 'resample',
+      simRuns: 1000,
+      simSeed: 7,
+      simRuinDdPct: 30,
 
       userScripts: [],
 
       setDataset: (patch) => set(patch),
 
       refreshBars: async () => {
-        const { symbol, tf, limit } = get();
+        const { symbol, tf, limit, replayActive } = get();
         set({ barsLoading: true, barsError: null });
         try {
           const res = await fetch(`/api/scriptlab/bars?symbol=${symbol}&tf=${tf}&limit=${limit}`);
@@ -156,11 +280,15 @@ export const useScriptLab = create<ScriptLabState>()(
             error?: { message?: string };
           };
           if (!json.success || !json.data) throw new Error(json.error?.message ?? 'bars request failed');
+          const bars = json.data.bars;
+          // a fresh dataset may be shorter than the replay cursor — clamp it
+          const replayIdx = replayActive ? Math.min(get().replayIdx, bars.length - 1) : get().replayIdx;
           set({
-            bars: json.data.bars,
+            bars,
             barsSource: json.data.source,
             barsAsOf: json.data.asOf,
             barsLoading: false,
+            replayIdx,
           });
           get().rerun();
         } catch (e) {
@@ -169,21 +297,26 @@ export const useScriptLab = create<ScriptLabState>()(
       },
 
       rerun: (opts) => {
-        const { bars, scriptCode, inputs } = get();
-        if (!bars || bars.length === 0) return;
+        const { bars, scriptCode, inputs, replayActive, replayIdx } = get();
+        // replay: the script engine only sees bars revealed so far — the
+        // indicator, its backtest and its performance all replay with the chart
+        const visible = replaySlice(bars, replayActive, replayIdx);
+        if (!visible || visible.length === 0) return;
         const code = opts?.code ?? scriptCode;
         const mergedInputs = { ...inputs, ...(opts?.inputs ?? {}) };
         set({ running: true });
-        const result = runScript(code, bars, { inputs: mergedInputs });
+        const result = runScript(code, visible, { inputs: mergedInputs });
         const patch: Partial<ScriptLabState> = { result, running: false, inputs: mergedInputs };
         // a script that just arrived from the library / AI desk / template:
         // reveal the backtest results below the chart straight away
         if (get().autoShowBacktest) {
           patch.autoShowBacktest = false;
-          if (result.ok && result.kind === 'strategy') patch.bottomTab = 'backtest';
+          if (result.ok && result.kind === 'strategy' && !replayActive) patch.bottomTab = 'backtest';
         }
         set(patch);
-        if (result.ok && result.kind === 'strategy') {
+        // replaying a strategy re-runs every bar — the runs ledger records the
+        // full-window run only (the non-replay rerun), never the replay steps
+        if (result.ok && result.kind === 'strategy' && !replayActive) {
           // append-only track record — fire and forget, never blocks the UI
           const { symbol, tf } = get();
           void fetch('/api/scriptlab/runs', {
@@ -193,7 +326,7 @@ export const useScriptLab = create<ScriptLabState>()(
               scriptName: get().scriptName,
               symbol,
               tf,
-              bars: bars.length,
+              bars: visible.length,
               metrics: result.backtest?.stats,
               code,
             }),
@@ -250,26 +383,267 @@ export const useScriptLab = create<ScriptLabState>()(
       resetChartSplit: () => set({ chartSplitPct: DEFAULT_CHART_SPLIT }),
       toggleBottomCollapsed: () => set({ bottomCollapsed: !get().bottomCollapsed }),
 
+      // ── bar replay (EXPERIMENTAL) ───────────────────────────────────────
+      enterReplay: (idx) => {
+        const { bars } = get();
+        if (!bars || bars.length < 2) return;
+        const start = Math.max(0, Math.min(bars.length - 1, idx ?? Math.floor(bars.length * 0.66)));
+        if (replayTimer) {
+          clearInterval(replayTimer);
+          replayTimer = null;
+        }
+        set({ replayActive: true, replayIdx: start, replayPlaying: false });
+        get().rerun();
+      },
+      exitReplay: () => {
+        if (replayTimer) {
+          clearInterval(replayTimer);
+          replayTimer = null;
+        }
+        set({ replayActive: false, replayPlaying: false, replayIdx: 0 });
+        get().rerun();
+      },
+      replayStep: (delta) => {
+        const { bars, replayActive, replayIdx } = get();
+        if (!replayActive || !bars) return;
+        const next = Math.max(0, Math.min(bars.length - 1, replayIdx + delta));
+        if (next === replayIdx) {
+          if (delta > 0) get().replayPause();
+          return;
+        }
+        set({ replayIdx: next });
+        get().rerun();
+      },
+      replaySeek: (idx) => {
+        const { bars, replayActive } = get();
+        if (!replayActive || !bars) return;
+        const next = Math.max(0, Math.min(bars.length - 1, Math.round(idx)));
+        set({ replayIdx: next });
+        get().rerun();
+      },
+      replayTogglePlay: () => {
+        const { replayPlaying } = get();
+        if (replayPlaying) get().replayPause();
+        else get().replayPlay();
+      },
+      replaySetSpeed: (ms) => {
+        set({ replaySpeedMs: ms });
+        // a live playback moves to the new speed immediately
+        if (get().replayPlaying) {
+          get().replayPause();
+          get().replayPlay();
+        }
+      },
+      replayPlay: () => {
+        const { bars, replayActive, replayIdx, replayPlaying, replaySpeedMs } = get();
+        if (!replayActive || replayPlaying || !bars) return;
+        if (replayIdx >= bars.length - 1) return; // already at the live edge
+        set({ replayPlaying: true });
+        replayTimer = setInterval(() => {
+          const s = get();
+          if (!s.replayActive || !s.replayPlaying) {
+            if (replayTimer) clearInterval(replayTimer);
+            replayTimer = null;
+            return;
+          }
+          const next = s.replayIdx + 1;
+          if (next >= (s.bars?.length ?? 0)) {
+            // reached the live edge — stop the tape
+            if (replayTimer) clearInterval(replayTimer);
+            replayTimer = null;
+            set({ replayPlaying: false, replayIdx: (s.bars?.length ?? 1) - 1 });
+            return;
+          }
+          set({ replayIdx: next });
+          get().rerun();
+        }, Math.max(60, replaySpeedMs));
+      },
+      replayPause: () => {
+        if (replayTimer) {
+          clearInterval(replayTimer);
+          replayTimer = null;
+        }
+        if (get().replayPlaying) set({ replayPlaying: false });
+      },
+
       pushChat: (m) => {
         const chat = [...get().chat, { ...m, id: `m${Date.now()}${Math.random().toString(36).slice(2, 6)}`, ts: Date.now() }];
         set({ chat: chat.slice(-60) });
       },
       setAiBusy: (b) => set({ aiBusy: b }),
 
+      // ── study mode: question → probability report ─────────────────────
+      aiStudy: async (question) => {
+        const q = question.trim();
+        if (!q) return;
+        const { symbol, tf, limit, bars } = get();
+        get().pushChat({ role: 'user', text: q });
+        set({ aiBusy: true });
+        try {
+          const res = await fetch('/api/scriptlab/study', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              question: q,
+              symbol,
+              tf,
+              limit: Math.min(limit, bars?.length ?? limit),
+            }),
+          });
+          const j = (await res.json()) as {
+            ok?: boolean;
+            title?: string;
+            question?: string;
+            code?: string;
+            horizonBars?: number;
+            study?: StudyStats;
+            narration?: string;
+            symbol?: string;
+            tf?: string;
+            bars?: number;
+            error?: { message?: string };
+          };
+          if (!j.ok || !j.study || !j.code) throw new Error(j.error?.message ?? 'study failed');
+          get().pushChat({
+            role: 'assistant',
+            text: j.narration ?? '',
+            study: {
+              title: j.title ?? 'Study',
+              question: j.question ?? q,
+              code: j.code,
+              horizonBars: j.horizonBars ?? 8,
+              symbol: j.symbol ?? symbol,
+              tf: j.tf ?? tf,
+              bars: j.bars ?? 0,
+              stats: j.study,
+            },
+          });
+        } catch (e) {
+          get().pushChat({ role: 'assistant', text: e instanceof Error ? e.message : 'study failed' });
+        } finally {
+          set({ aiBusy: false });
+        }
+      },
+
+      deleteChatMessage: (id) => {
+        set({ chat: get().chat.filter((m) => m.id !== id) });
+      },
+
+      // ── AI Backtest Loop ──────────────────────────────────────────────
+      setLoopConfig: (patch) => {
+        set({
+          ...(patch.criteria ? { loopCriteria: { ...get().loopCriteria, ...patch.criteria } } : {}),
+          ...(patch.trainPct !== undefined ? { loopTrainPct: Math.min(0.8, Math.max(0.5, patch.trainPct)) } : {}),
+          ...(patch.maxAttempts !== undefined ? { loopMaxAttempts: Math.min(24, Math.max(2, Math.round(patch.maxAttempts))) } : {}),
+          ...(patch.goal !== undefined ? { loopGoal: patch.goal } : {}),
+        });
+      },
+
+      startLoop: async () => {
+        const { scriptCode, symbol, tf, limit, loopCriteria, loopTrainPct, loopMaxAttempts, loopGoal, replayActive } = get();
+        if (get().loopJob?.status === 'running') return;
+        if (!scriptCode.trim()) {
+          get().pushChat({ role: 'assistant', text: 'nothing to optimize — write or load a strategy first, then run the loop.' });
+          return;
+        }
+        if (replayActive) {
+          get().pushChat({ role: 'assistant', text: 'exit bar replay first — the loop optimizes on the full window.' });
+          return;
+        }
+        set({ loopStarting: true, loopJob: null });
+        get().pushChat({
+          role: 'user',
+          text: `Run the backtest loop on "${get().scriptName}" — ${symbol} ${tf}, in-sample ${Math.round(loopTrainPct * 100)}%, criteria: PF ≥ ${loopCriteria.minProfitFactor}, WR ≥ ${loopCriteria.minWinRatePct}%, DD ≤ ${loopCriteria.maxDrawdownPct}%, ≥ ${loopCriteria.minTrades} trades${loopGoal ? `, goal: ${loopGoal}` : ''}`,
+        });
+        try {
+          const res = await fetch('/api/scriptlab/loop', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              code: scriptCode,
+              symbol,
+              tf,
+              limit,
+              criteria: loopCriteria,
+              trainPct: loopTrainPct,
+              maxAttempts: loopMaxAttempts,
+              goal: loopGoal || undefined,
+              // pin the loop to the chart's own bars — the best variant then
+              // backtests identically when applied back to the chart
+              bars: get().bars ?? undefined,
+            }),
+          });
+          const j = (await res.json()) as { ok?: boolean; job?: LoopJobPublic; error?: { message?: string } };
+          if (!j.ok || !j.job) throw new Error(j.error?.message ?? 'loop failed to start');
+          set({ loopJob: j.job, loopStarting: false });
+          get().pushChat({
+            role: 'assistant',
+            text: `running the backtest loop on ${j.job.bars} ${j.job.symbol} ${j.job.tf} bars — every attempt is scored in-sample AND out-of-sample; I'll report the best variant that holds up.`,
+          });
+          startLoopPolling(j.job.id);
+        } catch (e) {
+          set({ loopStarting: false });
+          get().pushChat({ role: 'assistant', text: `the loop could not start: ${e instanceof Error ? e.message : String(e)}` });
+        }
+      },
+
+      stopLoop: async () => {
+        const { loopJob } = get();
+        if (!loopJob) return;
+        if (loopJob.status === 'running') {
+          try {
+            await fetch('/api/scriptlab/loop', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ action: 'stop', jobId: loopJob.id }),
+            });
+          } catch {
+            /* the poll loop will notice the terminal state anyway */
+          }
+          stopLoopPolling();
+          set({ loopJob: { ...loopJob, status: 'stopped' } });
+        }
+      },
+
+      applyLoopBest: () => {
+        const { loopJob } = get();
+        const best = loopJob?.best;
+        if (!best?.code) return;
+        get().loadScript({
+          name: best.label,
+          code: best.code,
+          category: 'trend',
+          description: `${best.aiNote ? `${best.aiNote} · ` : ''}backtest loop variant #${best.idx} — score ${best.score}/100, ${best.heldUp ? 'held up out of sample' : best.overfit ? 'meets criteria in-sample only (curve fit)' : 'best available'} (in ${best.inStats.netProfitPct >= 0 ? '+' : ''}${best.inStats.netProfitPct.toFixed(1)}% / out ${best.outStats.netProfitPct >= 0 ? '+' : ''}${best.outStats.netProfitPct.toFixed(1)}%)`,
+        });
+        const { bars } = get();
+        if (bars) setTimeout(() => get().rerun({ code: best.code, inputs: best.inputs ?? {} }), 0);
+      },
+
+      setSimConfig: (patch) => {
+        set({
+          ...(patch.method ? { simMethod: patch.method } : {}),
+          ...(patch.runs !== undefined ? { simRuns: Math.min(5000, Math.max(100, Math.round(patch.runs))) } : {}),
+          ...(patch.seed !== undefined ? { simSeed: Math.max(1, Math.round(patch.seed)) } : {}),
+          ...(patch.ruinDdPct !== undefined ? { simRuinDdPct: Math.min(90, Math.max(5, patch.ruinDdPct)) } : {}),
+        });
+      },
+
       aiSend: async (mode, text, useCurrentCode = false) => {
-        const { scriptCode, scriptName, bars, symbol, tf, result } = get();
+        // translate + fix run through the VERIFIED resolver: every AI attempt
+        // is compiled server-side on the live dataset, errors looped back —
+        // the desk only ever hands back code that actually runs.
+        if (mode === 'fix') return get().aiResolve('fix');
+        if (mode === 'translate') return get().aiResolve('translate', { source: text });
+        const { scriptCode, scriptName, bars, symbol, tf } = get();
         const p = (text ?? '').trim();
-        const err = result && !result.ok ? result.error : undefined;
-        if (!p && !useCurrentCode && !['explain', 'improve', 'fix'].includes(mode)) return;
-        if ((mode === 'fix' || mode === 'explain' || mode === 'improve') && !scriptCode) return;
+        if (!p && !useCurrentCode && !['explain', 'improve'].includes(mode)) return;
+        if ((mode === 'explain' || mode === 'improve') && !scriptCode) return;
         const userText =
-          mode === 'fix' && err
-            ? `Fix the compile error — line ${err.line}: ${err.message}`
-            : mode === 'explain'
-              ? `Explain the current script (${scriptName})`
-              : mode === 'improve'
-                ? `Improve the current script (${scriptName})`
-                : p;
+          mode === 'explain'
+            ? `Explain the current script (${scriptName})`
+            : mode === 'improve'
+              ? `Improve the current script (${scriptName})`
+              : p;
         get().pushChat({ role: 'user', text: userText });
         set({ aiBusy: true });
         try {
@@ -279,11 +653,10 @@ export const useScriptLab = create<ScriptLabState>()(
             body: JSON.stringify({
               mode,
               prompt: p,
-              code: useCurrentCode || ['explain', 'improve', 'fix'].includes(mode) ? scriptCode : undefined,
+              code: useCurrentCode || ['explain', 'improve'].includes(mode) ? scriptCode : undefined,
               symbol,
               tf,
               bars: bars?.length ?? 0,
-              error: mode === 'fix' && err ? { line: err.line, message: err.message } : undefined,
             }),
           });
           const j = (await res.json()) as { ok?: boolean; reply?: string; code?: string; error?: { message?: string } };
@@ -293,6 +666,67 @@ export const useScriptLab = create<ScriptLabState>()(
           get().pushChat({ role: 'assistant', text: e instanceof Error ? e.message : 'AI request failed' });
         } finally {
           set({ aiBusy: false });
+        }
+      },
+
+      aiResolve: async (mode, opts) => {
+        const { scriptCode, scriptName, bars, symbol, tf, limit, result } = get();
+        const source = opts?.source;
+        if (mode === 'fix' && !scriptCode) return;
+        if (mode === 'translate' && !source?.trim()) return;
+        const autoApply = opts?.autoApply ?? mode === 'fix';
+        const err = result && !result.ok ? result.error : undefined;
+        const userText =
+          mode === 'fix'
+            ? `Resolve the issues in "${scriptName}"${err ? ` — compile error at line ${err.line}: ${err.message}` : ' (make it compile and run)'}`
+            : `Translate this Pine Script (${(source?.split('\n').length ?? 0)} lines) to VolScript — resolve every issue until it compiles clean`;
+        get().pushChat({ role: 'user', text: userText });
+        set({ aiResolveBusy: true, aiDiagnostics: null });
+        try {
+          const res = await fetch('/api/scriptlab/ai/resolve', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              mode,
+              prompt: mode === 'translate' ? source : undefined,
+              code: mode === 'fix' ? scriptCode : undefined,
+              error: mode === 'fix' && err ? { line: err.line, message: err.message } : undefined,
+              symbol,
+              tf,
+              bars: Math.min(limit, bars?.length ?? limit),
+              preferStrategy: true,
+            }),
+          });
+          const j = (await res.json()) as {
+            ok?: boolean;
+            verified?: boolean;
+            reply?: string;
+            code?: string;
+            rounds?: number;
+            diagnostics?: Array<{ round: number; line?: number; message: string }>;
+            error?: { message?: string };
+          };
+          if (!j.ok) throw new Error(j.error?.message ?? 'AI resolve failed');
+          const resolved = j.diagnostics?.length ?? 0;
+          const verifiedNote = j.verified
+            ? `✔ verified — compiles clean on the live ${symbol} ${tf} dataset (round ${j.rounds}${resolved ? `, ${resolved} issue${resolved > 1 ? 's' : ''} resolved by AI` : ''})`
+            : '';
+          set({ aiDiagnostics: j.diagnostics ?? null });
+          get().pushChat({ role: 'assistant', text: [j.reply ?? '', verifiedNote].filter(Boolean).join('\n'), code: j.code });
+          if (autoApply && j.verified && j.code) {
+            const title = j.code.match(/(?:indicator|strategy)\("([^"]+)"/)?.[1] ?? scriptName;
+            get().loadScript({
+              name: title,
+              code: j.code,
+              category: mode === 'translate' ? 'structure' : get().scriptCategory,
+              description: mode === 'translate' ? 'Pine port by the AI resolver' : 'Repaired by the AI resolver',
+            });
+            if (bars) setTimeout(() => get().rerun({ code: j.code as string, inputs: {} }), 0);
+          }
+        } catch (e) {
+          get().pushChat({ role: 'assistant', text: e instanceof Error ? e.message : 'AI resolve failed' });
+        } finally {
+          set({ aiResolveBusy: false });
         }
       },
 
@@ -344,10 +778,11 @@ export const useScriptLab = create<ScriptLabState>()(
       name: 'volos-scriptlab',
       storage: createJSONStorage(() => localStorage),
       skipHydration: true, // rehydrate from an effect — keeps SSR/hydration safe
-      version: 2,
+      version: 3,
       migrate: (persisted) => {
         // v1 kept a floating-window layout — retired in favor of the unified
-        // chart + below-panel studio; drop the stale window geometry.
+        // chart + below-panel studio; drop the stale window geometry. v3 adds
+        // loop + simulation config (defaults merge in automatically).
         const s = persisted as Record<string, unknown>;
         const { windows: _w, zTop: _z, ...rest } = s;
         return rest as unknown as ScriptLabState;
@@ -366,6 +801,13 @@ export const useScriptLab = create<ScriptLabState>()(
         chartSplitPct: s.chartSplitPct,
         bottomCollapsed: s.bottomCollapsed,
         chat: s.chat.slice(-30),
+        loopCriteria: s.loopCriteria,
+        loopTrainPct: s.loopTrainPct,
+        loopMaxAttempts: s.loopMaxAttempts,
+        loopGoal: s.loopGoal,
+        simMethod: s.simMethod,
+        simRuns: s.simRuns,
+        simRuinDdPct: s.simRuinDdPct,
       }),
     },
   ),
@@ -377,4 +819,55 @@ export const CATEGORY_KEYS = SCRIPT_CATEGORIES.map((c) => c.key);
 /** Call once from a top-level client effect to restore persisted studio state. */
 export function rehydrateScriptLab(): void {
   void useScriptLab.persist.rehydrate();
+}
+
+// ── loop polling — module-level so it survives store re-creation ────────────
+let loopPollTimer: ReturnType<typeof setInterval> | null = null;
+
+function startLoopPolling(jobId: string): void {
+  stopLoopPolling();
+  loopPollTimer = setInterval(async () => {
+    const st = useScriptLab.getState();
+    const current = st.loopJob;
+    if (!current || current.id !== jobId) {
+      stopLoopPolling();
+      return;
+    }
+    if (current.status !== 'running') {
+      stopLoopPolling();
+      return;
+    }
+    try {
+      const res = await fetch(`/api/scriptlab/loop?id=${encodeURIComponent(jobId)}`);
+      if (!res.ok) throw new Error(`poll ${res.status}`);
+      const j = (await res.json()) as { ok?: boolean; job?: LoopJobPublic };
+      if (!j.ok || !j.job) throw new Error('job vanished');
+      useScriptLab.setState({ loopJob: j.job });
+      // terminal state → stop the poller and narrate the result in the AI desk
+      if (j.job.status !== 'running') {
+        stopLoopPolling();
+        const best = j.job.best;
+        const verdict = best
+          ? best.heldUp
+            ? `found one that holds up: "${best.label}" (score ${best.score}/100) — in-sample ${best.inStats.netProfitPct >= 0 ? '+' : ''}${best.inStats.netProfitPct.toFixed(1)}% (PF ${best.inStats.profitFactor.toFixed(2)}), out-of-sample ${best.outStats.netProfitPct >= 0 ? '+' : ''}${best.outStats.netProfitPct.toFixed(1)}% (PF ${best.outStats.profitFactor.toFixed(2)}).`
+            : best.overfit
+              ? `best attempt "${best.label}" (score ${best.score}/100) meets every criterion in-sample but fails out-of-sample — curve fit, I would not trade it as-is. Loosen a criterion or raise the attempt budget and re-run.`
+              : `best attempt "${best.label}" scored ${best.score}/100 but is still weak out-of-sample. Consider loosening the criteria or a different strategy family.`
+          : 'no compiling variant was produced — the desk model could not improve this script.';
+        useScriptLab.getState().pushChat({
+          role: 'assistant',
+          text: `backtest loop ${j.job.status}${j.job.note ? ` — ${j.job.note}` : ''}. ${verdict}${best?.code ? ' Apply it from the AI Loop tab ("apply to chart").' : ''}`,
+        });
+      }
+    } catch {
+      // network hiccup — keep polling; the terminal state handles cleanup
+    }
+  }, 1500);
+}
+
+function stopLoopPolling(): void {
+  if (loopPollTimer) {
+    clearInterval(loopPollTimer);
+    loopPollTimer = null;
+  }
 }

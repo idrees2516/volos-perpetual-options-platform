@@ -22,7 +22,7 @@ import { normInv } from './normal';
 import { crrTree, hitProbAbove, hitProbBelow, mcEuropean, mcOneTouch } from './processes';
 import { calendarCheck, dupireGrid, varSwapStrike, buildSurface, sviGMin, sviG, sviW, leeWing, strikeForDelta } from './volsurface';
 import { barrierParity, priceExotic, EXOTIC_SPECS } from './exotics';
-import { hedgingLedger, wwBand, pnlExplain } from './hedging';
+import { hedgingLedger, shuffleLedger, wwBand, pnlExplain } from './hedging';
 import { mmInventory, orderBook3D, pinningExpiry, surfacePCA } from './market';
 import { strategyPremium, strategyPnlSurface, STRATEGY_CATALOG } from './structures';
 
@@ -369,6 +369,40 @@ describe('the hedger', () => {
       mu: 0,
     });
     expect(res.total).toBeGreaterThan(1);
+  });
+
+  it('the walked path is fully written (the shuffle reshuffles its returns)', () => {
+    const res = hedgingLedger({
+      seed: 7, S0: 100, K: 100, days: 30, sigmaI: 0.6, sigmaR: 0.8,
+      hedgeEvery: 1, nSteps: 720, r: 0, q: 0, costRate: 0, mu: 0,
+    });
+    // every step carried a price — a zero-filled path used to feed NaN returns
+    // into the shuffle distribution (regression: path[i] = S was never written)
+    expect(res.path.length).toBe(721);
+    for (let i = 1; i <= 720; i += 17) {
+      expect(Number.isFinite(res.path[i])).toBe(true);
+      expect(res.path[i]).toBeGreaterThan(0);
+    }
+  });
+
+  it('shuffleLedger: bounded, finite, deterministic — no array blow-up', () => {
+    const opts = {
+      seed: 9, S0: 100, K: 100, days: 30, sigmaI: 0.5, sigmaR: 0.8,
+      hedgeEvery: 1, nSteps: 720, r: 0, q: 0, costRate: 0, mu: 0,
+    };
+    // regression: Fisher–Yates drew its index from a GAUSSIAN stream — j escaped
+    // [0, i] and the swap grew the array geometrically until "Invalid array
+    // length" (browser) / OOM (node). The shuffle now draws uniforms.
+    const t0 = Date.now();
+    const r = shuffleLedger(opts, 400);
+    expect(Date.now() - t0).toBeLessThan(5000); // the old version never finished
+    expect(r.samples.length).toBe(400);
+    for (const v of r.samples) expect(Number.isFinite(v)).toBe(true);
+    expect(Number.isFinite(r.mean)).toBe(true);
+    expect(r.p05).toBeLessThanOrEqual(r.p95);
+    // determinism: same seed ⇒ same distribution
+    const r2 = shuffleLedger(opts, 400);
+    expect(r2.samples).toEqual(r.samples);
   });
 
   it('Whalley–Wilmott band grows with the CUBE ROOT of cost', () => {

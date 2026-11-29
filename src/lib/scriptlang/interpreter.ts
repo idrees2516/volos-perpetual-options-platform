@@ -25,6 +25,7 @@ import type {
 import {
   TA_BUILTINS,
   MATH_BUILTINS,
+  OPTIONS_BUILTINS,
   mkArgs,
   isSeries,
   isColor,
@@ -53,6 +54,24 @@ type SeriesColor = SeriesColorObj;
 
 function isSeriesColor(v: Val): v is SeriesColorObj {
   return typeof v === 'object' && v !== null && 'a' in v && 'b' in v && 'cond' in v;
+}
+
+/** A value usable as a color branch: a ColorObj, or a color-ish string
+ * (named constant 'teal' / hex literal '#6b6f7a' / 'transparent'), or na
+ * (= transparent), or a per-bar SeriesColor (approximated by its LAST bar's
+ * color — nested color ternaries like `isRange ? greyC : up ? bullC : bearC`
+ * land here). Anything else → null. */
+function asColorObj(v: Val): ColorObj | null {
+  if (isColor(v)) return v;
+  if (typeof v === 'string' && (v === 'transparent' || COLORS[v] || /^#[0-9a-fA-F]{3,8}$/.test(v))) {
+    return colorVal(v);
+  }
+  if (typeof v === 'number' && !Number.isFinite(v)) return { css: 'transparent', alpha: 0 };
+  if (isSeriesColor(v)) {
+    const last = v.cond.length === 0 || v.cond[v.cond.length - 1] !== 0 ? v.a : v.b;
+    return { css: last.css, alpha: last.alpha };
+  }
+  return null;
 }
 
 /** Turn a color-ish value into per-bar css strings (null = leave untouched). */
@@ -245,6 +264,14 @@ function truthy(v: number): boolean {
   return Number.isFinite(v) && v !== 0;
 }
 
+/** Pine's str.tostring() default number rendering: integers bare, decimals
+ *  trimmed to at most 6 significant digits (no trailing-zero noise). */
+function pineNumToString(v: number): string {
+  if (Number.isInteger(v)) return String(v);
+  const r = Math.round(v * 1e6) / 1e6;
+  return String(r);
+}
+
 function buildGlobals(bars: ScriptBar[]): Map<string, Float64Array> {
   const n = bars.length;
   const g = new Map<string, Float64Array>();
@@ -314,6 +341,8 @@ class Interpreter {
   /** scalar variables: strings (plot/hline handles, input options), colors */
   private scalars = new Map<string, Val>();
   private varDecls = new Set<string>();
+  /** assignment order + expressions — the dependency graph for recursive vars */
+  private assignLog: Array<{ name: string; expr: ExprNode }> = [];
   private mask: Float64Array | null = null;
 
   kind: 'indicator' | 'strategy' = 'indicator';
@@ -451,6 +480,7 @@ class Interpreter {
       }
       this.vars.set(name, out);
       this.varDecls.add(name);
+      this.assignLog.push({ name, expr });
       return;
     }
 
@@ -464,6 +494,15 @@ class Interpreter {
     const out = new Float64Array(this.n).fill(NaN);
 
     if (isSticky) {
+      // RECURSIVE VARS: `var ts = na` + `ts := f(… ts …)` (directly or through
+      // aliases like `prevTs = nz(ts, 0)` assigned earlier) — the new value at
+      // bar i depends on the value at bar i-1. The vectorized fast path can't
+      // express that; replay the chain bar-by-bar instead.
+      if (this.isSelfReferential(name, expr)) {
+        this.execRecursive(name, expr);
+        this.assignLog.push({ name, expr });
+        return;
+      }
       const v = asSeries(val, this.n);
       for (let i = 0; i < this.n; i++) {
         const active = this.mask === null || this.mask[i] !== 0;
@@ -471,11 +510,13 @@ class Interpreter {
         else out[i] = i > 0 ? out[i - 1] : old && Number.isFinite(old[0]) ? old[0] : NaN;
       }
       this.vars.set(name, out);
+      this.assignLog.push({ name, expr });
       return;
     }
 
     if (this.mask === null) {
       this.vars.set(name, asSeries(val, this.n));
+      this.assignLog.push({ name, expr });
       return;
     }
     const v = asSeries(val, this.n);
@@ -484,6 +525,113 @@ class Interpreter {
       else out[i] = old ? old[i] : NaN;
     }
     this.vars.set(name, out);
+    this.assignLog.push({ name, expr });
+  }
+
+  // ── recursive var support ──────────────────────────────────────────────
+
+  /** idents referenced by an expression (static walk — no evaluation). */
+  private static collectIdents(e: ExprNode, out = new Set<string>()): Set<string> {
+    switch (e.t) {
+      case 'num':
+      case 'str':
+        break;
+      case 'ident':
+        out.add(e.name);
+        break;
+      case 'un':
+        Interpreter.collectIdents(e.e, out);
+        break;
+      case 'bin':
+        Interpreter.collectIdents(e.l, out);
+        Interpreter.collectIdents(e.r, out);
+        break;
+      case 'tern':
+        Interpreter.collectIdents(e.c, out);
+        Interpreter.collectIdents(e.a, out);
+        Interpreter.collectIdents(e.b, out);
+        break;
+      case 'hist':
+        Interpreter.collectIdents(e.e, out);
+        break;
+      case 'call':
+        for (const a of e.args) Interpreter.collectIdents(a.value, out);
+        break;
+      case 'list':
+        for (const it of e.items) Interpreter.collectIdents(it, out);
+        break;
+    }
+    return out;
+  }
+
+  /** does `name`'s value, as currently bound, transitively depend on `target`?
+   *  Walks the recorded assignment graph (latest assignment per var wins). */
+  private dependsOn(name: string, target: string, seen = new Set<string>()): boolean {
+    if (name === target) return true;
+    if (seen.has(name)) return false;
+    seen.add(name);
+    // the latest logged assignment to `name` before now
+    let entry: { name: string; expr: ExprNode } | undefined;
+    for (const a of this.assignLog) if (a.name === name) entry = a;
+    if (!entry) return false;
+    for (const id of Interpreter.collectIdents(entry.expr)) {
+      if (this.dependsOn(id, target, seen)) return true;
+    }
+    return false;
+  }
+
+  /** sticky `:=` whose RHS reads the var itself — directly or via aliases
+   *  (the classic `prevTs = nz(ts, 0)` … `ts := f(prevTs)` UT-bot shape). */
+  private isSelfReferential(name: string, expr: ExprNode): boolean {
+    for (const id of Interpreter.collectIdents(expr)) {
+      if (this.dependsOn(id, name)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Pine-faithful per-bar replay of a self-referential `var` re-assignment:
+   * at bar i the RHS (and its alias chain, recomputed) sees the values the
+   * var carried INTO the bar (out[0..i-1], current slot = the carried value),
+   * exactly like Pine's roll-forward `var`/`:=` semantics.
+   */
+  private execRecursive(name: string, expr: ExprNode): void {
+    const old = this.vars.get(name) ?? new Float64Array(this.n).fill(NaN);
+    // alias chain: every var assigned BEFORE this statement whose value
+    // transitively depends on `name` (latest assignment wins, script order)
+    const latest = new Map<string, { name: string; expr: ExprNode }>();
+    for (const a of this.assignLog) latest.set(a.name, a);
+    const aliases: Array<{ name: string; expr: ExprNode }> = [];
+    for (const a of latest.values()) {
+      if (a.name !== name && this.dependsOn(a.name, name)) aliases.push(a);
+    }
+    // per-bar replay
+    const out = new Float64Array(this.n).fill(NaN);
+    const aliasOut = new Map<string, Float64Array>();
+    for (const a of aliases) aliasOut.set(a.name, new Float64Array(this.n).fill(NaN));
+    for (let i = 0; i < this.n; i++) {
+      // bind `name` to its bar-i view: final values up to i-1, carried value
+      // at the current slot, NaN beyond (Pine: future bars don't exist yet)
+      const view = new Float64Array(this.n).fill(NaN);
+      for (let j = 0; j < i; j++) view[j] = out[j];
+      view[i] = i > 0 ? out[i - 1] : Number.isFinite(old[0]) ? old[0] : NaN;
+      this.vars.set(name, view);
+      // recompute the alias chain for THIS bar (script order) and accumulate
+      for (const a of aliases) {
+        const av = this.eval(a.expr);
+        const acc = aliasOut.get(a.name) as Float64Array;
+        acc[i] = isSeries(av) ? av[i] : typeof av === 'number' ? av : NaN;
+        this.vars.set(a.name, acc);
+      }
+      // the new value for bar i
+      const rv = this.eval(expr);
+      const r = asSeries(rv, this.n);
+      const active = this.mask === null || this.mask[i] !== 0;
+      if (active && Number.isFinite(r[i])) out[i] = r[i];
+      else out[i] = i > 0 ? out[i - 1] : Number.isFinite(old[0]) ? old[0] : NaN;
+    }
+    this.vars.set(name, out);
+    for (const [an, acc] of aliasOut) this.vars.set(an, acc);
   }
 
   // ── expressions ────────────────────────────────────────────────────────────
@@ -522,12 +670,21 @@ class Interpreter {
         const a = this.eval(e.a);
         const b = this.eval(e.b);
         // color branches (bgcolor(cond ? color.teal : color.orange) — very common;
-        // Pine also writes `… ? color.teal : na`, so na among colors = transparent)
-        const aC = isColor(a) ? a : typeof a === 'number' && !Number.isFinite(a) ? { css: 'transparent', alpha: 0 } : null;
-        const bC = isColor(b) ? b : typeof b === 'number' && !Number.isFinite(b) ? { css: 'transparent', alpha: 0 } : null;
+        // Pine also writes `… ? color.teal : na`, so na among colors = transparent.
+        // Hex literals (`cond ? #00e676 : #ff2e55`) land here as strings — treat
+        // any color-ish string (named constant or #rrggbb) as a color branch.)
+        const aC = asColorObj(a);
+        const bC = asColorObj(b);
         if (aC && bC) {
           if (isSeries(c)) return { a: aC, b: bC, cond: asSeries(c, this.n) } satisfies SeriesColor;
           return truthy(asNum(c)) ? aC : bC;
+        }
+        // string branches (plotshape text=, label text, string selection):
+        // a series condition picks by its LAST value (Pine's label/plot text
+        // is evaluated on the last bar anyway)
+        if (typeof a === 'string' && typeof b === 'string') {
+          const cv = isSeries(c) ? c[c.length - 1] : c;
+          return truthy(asNum(cv)) ? a : b;
         }
         if (isSeries(c) || isSeries(a) || isSeries(b)) {
           const cs = asSeries(c, this.n);
@@ -566,7 +723,13 @@ class Interpreter {
     const r = this.eval(re);
     const line = (le as { line?: number }).line ?? 0;
     if (typeof l === 'string' || typeof r === 'string') {
-      if (op === '+' ) return (typeof l === 'string' ? l : asNum(l).toString()) + (typeof r === 'string' ? r : asNum(r).toString());
+      if (op === '+') return (typeof l === 'string' ? l : asNum(l).toString()) + (typeof r === 'string' ? r : asNum(r).toString());
+      // string equality — Pine mode-switches (`sigMode == "Strong only"`) and
+      // option comparisons; strict (different types compare unequal, like Pine)
+      if (op === '==' || op === '!=') {
+        const eq = typeof l === 'string' && typeof r === 'string' ? l === r : false;
+        return (op === '==' ? eq : !eq) ? 1 : 0;
+      }
       throw new RuntimeError(`operator '${op}' does not apply to strings`, line);
     }
     if (isColor(l) || isColor(r)) throw new RuntimeError(`operator '${op}' does not apply to colors`, line);
@@ -689,7 +852,27 @@ class Interpreter {
     // ── inputs ──────────────────────────────────────────────────────────────
     if (name.startsWith('input.')) {
       const type = name.slice(6) as InputSpec['type'];
-      if (name === 'input.color') return 0;
+      // input.color(def, title): the default is a color constant or hex
+      // literal — register it like a string input and hand the default back
+      // as a string, so it flows into color.new()/plot(color=…)/ternaries
+      // (all of which accept color-ish strings natively).
+      const colorDefault =
+        name === 'input.color'
+          ? (() => {
+              const d = pos[0];
+              if (typeof d === 'string') return d;
+              if (isColor(d)) return d.css;
+              return '#2dd4bf';
+            })()
+          : undefined;
+      if (colorDefault !== undefined) {
+        const titleVc = get(1, 'title');
+        const titleC = typeof titleVc === 'string' ? titleVc : '';
+        const keyC = titleC || `input${this.inputs.length}`;
+        this.inputs.push({ key: keyC, title: titleC || keyC, type: 'string', def: colorDefault });
+        const userC = this.inputValues[keyC];
+        return typeof userC === 'string' && userC ? userC : colorDefault;
+      }
       const rawDefault = pos[0];
       const titleV = get(1, 'title');
       const title = typeof titleV === 'string' ? titleV : '';
@@ -743,6 +926,13 @@ class Interpreter {
     if (name === 'plot') {
       const dataV = get(0, 'series');
       if (dataV === undefined) throw new RuntimeError('plot() needs a series to plot', line);
+      // dashboard text (lastSig = "Strong Buy" …) — say what to do instead
+      if (typeof dataV === 'string') {
+        throw new RuntimeError(
+          `plot() plots NUMBERS, but got the text '${dataV.slice(0, 40)}' — encode dashboard text as a numeric code (e.g. 1 = strong buy) or use plotshape(cond, text=…)`,
+          line,
+        );
+      }
       const data = this.gated(asSeries(dataV, this.n));
       const titleV = get(1, 'title');
       const colorV = get(2, 'color');
@@ -983,7 +1173,26 @@ class Interpreter {
       rt(`runtime.error: ${typeof mV === 'string' ? mV : 'script error'}`);
     }
 
-    if (name === 'request.security' || name === 'request.security_lower_tf' || name === 'for' || name === 'while' || name === 'switch' || name.startsWith('array.') || name.startsWith('matrix.') || name.startsWith('str.') || name.startsWith('input.symbol')) {
+    // ── str.* (text helpers — dashboard/label text in copied Pine) ────────
+    if (name.startsWith('str.')) {
+      if (name === 'str.tostring') {
+        const x = get(0);
+        if (x === undefined) throw new RuntimeError('str.tostring() needs an argument', line);
+        // Pine's optional format argument is accepted and ignored.
+        if (isSeries(x)) {
+          // Pine evaluates label/dashboard text on the last bar — use it
+          const last = x[this.n - 1];
+          return Number.isFinite(last) ? pineNumToString(last) : 'na';
+        }
+        if (typeof x === 'number') return Number.isFinite(x) ? pineNumToString(x) : 'na';
+        if (typeof x === 'boolean') return x ? 'true' : 'false';
+        if (typeof x === 'string') return x;
+        return 'na';
+      }
+      rt(`'${name}' is not supported in VolScript yet — build text with "+" string concatenation`);
+    }
+
+    if (name === 'request.security' || name === 'request.security_lower_tf' || name === 'for' || name === 'while' || name === 'switch' || name.startsWith('array.') || name.startsWith('matrix.') || name.startsWith('input.symbol')) {
       if (name === 'request.security') {
         rt(`request.security() is not supported yet — this engine computes on one symbol/timeframe; inline the higher-timeframe logic or ask the AI desk to restructure it`);
       }
@@ -1023,6 +1232,20 @@ class Interpreter {
     }
 
     // ── utilities ───────────────────────────────────────────────────────────
+    // Pine casts — int()/float() truncate/coerce, per-bar over series. Copied
+    // Pine code uses them everywhere around math.round/pivot arithmetic.
+    if (name === 'int' || name === 'float') {
+      const x = get(0);
+      if (x === undefined) throw new RuntimeError(`${name}() needs an argument`, line);
+      if (isSeries(x)) {
+        const out = new Float64Array(this.n);
+        for (let i = 0; i < this.n; i++) out[i] = Number.isFinite(x[i]) ? (name === 'int' ? Math.trunc(x[i]) : x[i]) : NaN;
+        return out;
+      }
+      const v = asNum(x);
+      if (Number.isFinite(v)) return name === 'int' ? Math.trunc(v) : v;
+      return NaN;
+    }
     if (name === 'nz') {
       const x = get(0);
       const y = get(1);
@@ -1061,7 +1284,7 @@ class Interpreter {
       const c = get(0);
       const t = get(1);
       if (c === undefined) throw new RuntimeError('color.new() needs a color', line);
-      const base: ColorObj = typeof c === 'string' ? colorVal(c) : isColor(c) ? c : rt('color.new() first argument must be a color');
+      const base: ColorObj = this.resolveColor(c, 'teal', 'color.new');
       const transp = t === undefined ? 0 : Math.max(0, Math.min(100, asNum(t)));
       return { css: base.css, alpha: Math.max(0, Math.min(1, 1 - transp / 100)) };
     }
@@ -1079,6 +1302,16 @@ class Interpreter {
     }
     if (name.startsWith('math.')) {
       const fn = MATH_BUILTINS[name.slice(5)];
+      if (!fn) rt(`unknown function '${name}'`);
+      try {
+        return fn(mkArgs(pos, named, this.bars));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new RuntimeError(`${name}: ${msg}`, line);
+      }
+    }
+    if (name.startsWith('options.')) {
+      const fn = OPTIONS_BUILTINS[name.slice(8)];
       if (!fn) rt(`unknown function '${name}'`);
       try {
         return fn(mkArgs(pos, named, this.bars));
@@ -1108,6 +1341,15 @@ class Interpreter {
       if (COLORS[v]) return colorVal(v, 1);
       if (/^#[0-9a-fA-F]{3,8}$/.test(v)) return { css: v, alpha: 1 };
       throw new RuntimeError(`${what}: unknown color '${v}'`);
+    }
+    // per-bar color ternary (`cond ? #00e676 : #ff2e55`) handed to a
+    // static-color call — plot()/plotcandle()/plotshape() take ONE color per
+    // series, so approximate with the LAST bar's color instead of dying.
+    // (bgcolor()/barcolor() render per-bar colors natively — prefer those.)
+    if (isSeriesColor(v)) {
+      const last = v.cond.length === 0 || v.cond[v.cond.length - 1] !== 0 ? v.a : v.b;
+      this.logs.push(`${what}: per-bar color ternary approximated with the last bar's color — use barcolor()/bgcolor() for true per-bar coloring`);
+      return { css: last.css, alpha: last.alpha };
     }
     throw new RuntimeError(`${what}: color argument must be a color constant (color.teal, …)`);
   }

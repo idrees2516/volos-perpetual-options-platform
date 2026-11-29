@@ -29,6 +29,7 @@ import { positionsTools, positionsSystemPrompt } from '@/lib/ai/positions-tools'
 import { autopilotTools, autopilotSystemPrompt } from '@/lib/ai/autopilot-tools';
 import { decisionTools, decisionHubSystemPrompt } from '@/lib/ai/decision-tools';
 import { studioTools, studioSystemPrompt } from '@/lib/ai/studio-tools';
+import { pineTools, pineSystemPrompt } from '@/lib/ai/pine-tools';
 import { renderCardTool } from '@/lib/cards/render-card-tool';
 import { cardsSystemPrompt } from '@/lib/cards/catalog';
 import { formatCopilotContext, type CopilotContextSnapshot } from '@/lib/copilot-context';
@@ -109,6 +110,7 @@ export async function POST(req: Request) {
       positionsSystemPrompt(),
       autopilotSystemPrompt(), decisionHubSystemPrompt(),
       studioSystemPrompt(),
+      pineSystemPrompt(),
       cardsSystemPrompt(),
       memoryBlock,
       restoredBlock,
@@ -129,6 +131,7 @@ export async function POST(req: Request) {
         ...autopilotTools,
         ...decisionTools,
         ...studioTools,
+        ...pineTools,
         ...memoryTools,
         render_card: renderCardTool,
         dispatch_agent: dispatchAgentTool,

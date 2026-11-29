@@ -121,11 +121,13 @@ function EquityCurve({ equity, initial }: { equity: number[]; initial: number })
   );
 }
 
-export function BacktestPanel() {
-  const { result } = useScriptLab();
+export function BacktestPanel({ resultOverride, showRunHistory = true }: { resultOverride?: import('@/lib/scriptlang/types').RunResult | null; showRunHistory?: boolean } = {}) {
+  const { result: slResult } = useScriptLab();
+  const result = resultOverride !== undefined ? resultOverride : slResult;
   const [runs, setRuns] = useState<RunRow[]>([]);
 
   const loadRuns = useCallback(async () => {
+    if (!showRunHistory) return;
     try {
       const res = await fetch('/api/scriptlab/runs?limit=8');
       const j = (await res.json()) as { ok?: boolean; data?: RunRow[] };
@@ -133,7 +135,7 @@ export function BacktestPanel() {
     } catch {
       /* offline-tolerant */
     }
-  }, []);
+  }, [showRunHistory]);
 
   useEffect(() => {
     // deferred (timer callback) so state updates stay outside the effect body

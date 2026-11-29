@@ -39,10 +39,24 @@ ta.kama(x, len, fast=2, slow=30) ta.hma(x, len) ta.alma(x, len, offset=0.85, sig
 ta.pivothigh(src, left, right) ta.pivotlow(src, left, right) ta.valuewhen(cond, src, occ=0)
 ta.mom(x, len) ta.roc(x, len) ta.median(x, len) ta.range(x, len) ta.cmo(x, len) ta.wpr(len) ta.sar(start=0.02, inc=0.02, max=0.2)
 ta.barssince(cond)
+ta.dmi(diLen=14, adxLen=14) → [+DI, -DI, ADX] tuple — destructure like Pine ([dip, dim, adxV] = ta.dmi(14, 14))
 NOTE: len arguments must be constant numbers, not series.
 
 # math.* NAMESPACE
 math.abs max min (variadic) round(x, precision=0) floor ceil pow sqrt log log10 exp sign avg (variadic)
+Casts: int(x) truncates toward zero, float(x) coerces — both per-bar over series (Pine-style int(math.round(...)) works).
+
+# str.* NAMESPACE (text for dashboard/labels — evaluated on the last bar)
+str.tostring(x) — number/bool→text (series use their LAST bar, like Pine label text; format arg ignored). Build longer text with "+" concatenation.
+
+# options.* NAMESPACE (options structures — the Strategy Lab bridge)
+options.bs_call(spot, strike, years, iv) options.bs_put(spot, strike, years, iv) — Black-Scholes marks, r=0 (crypto convention). iv is decimal vol (0.60 = 60%); years = time to expiry in year units, e.g. (expiryMs - time) / 31557600000 with time in epoch ms. At years<=0 or iv<=0 the mark collapses to intrinsic. All four args may be scalars or series and broadcast.
+Typical options bridge shape (structure P&L vs its entry marks):
+    entrySpot = ta.valuewhen(bar_index == entryBar, close, 0)
+    years = math.max(0, (entryMs + 30 * 86400000 - time) / 31557600000)
+    mark = options.bs_call(close, strike, years, iv)
+    entryMark = ta.valuewhen(bar_index == entryBar, mark, 0)
+    plot(mark - entryMark, "Leg P&L", color.teal, 2)
 
 # PLOTTING
 plot(series, title, color, linewidth, style, offset=) — style: plot.style_line (default) | plot.style_stepline | plot.style_histogram | plot.style_columns | plot.style_area | plot.style_circles | plot.style_cross
@@ -55,7 +69,7 @@ fill(plotHandleA, plotHandleB, color=) — shade the band between two plot()/hli
 bgcolor(cond ? color.new(color.violet, 88) : na) — full-height per-bar shading behind the pane
 barcolor(cond ? color.teal : na) — recolor the price candles themselves
 hline(price, title, color, linestyle) — horizontal level; the series' LAST value is used; linestyle: hline.style_solid|dashed|dotted
-Colors: color.teal rose amber violet sky emerald zinc white gray red green blue orange purple yellow fuchsia aqua lime navy olive silver black + color.new(c, transparency)
+Colors: color.teal rose amber violet sky emerald zinc white gray red green blue orange purple yellow fuchsia aqua lime navy olive silver black + color.new(c, transparency) + hex literals (#6b6f7a style — Pine imports welcome)
 Scripts with overlay=true plot on the price chart; overlay=false in a sub-pane (oscillators like RSI/MACD).
 
 # STRATEGY (backtests — orders fill at the NEXT bar's open, never repaint; pyramiding=0; intrabar stop/limit; all-in equity sizing)

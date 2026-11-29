@@ -7,6 +7,7 @@
 // Grounded with the live dataset (symbol, timeframe, bars, orderflow natives).
 import { generateText } from 'ai';
 import { createZaiModel } from '@/lib/ai/zai-provider';
+import { defaultZaiModel } from '@/lib/ai/zai-config';
 import { VOLSCRIPT_REFERENCE } from '@/lib/scriptlang/ai-reference';
 
 export const runtime = 'nodejs';
@@ -78,7 +79,7 @@ export async function POST(req: Request) {
       .join('\n\n');
 
     const { text } = await generateText({
-      model: createZaiModel('glm-4-plus'),
+      model: createZaiModel(defaultZaiModel()),
       system: VOLSCRIPT_REFERENCE,
       prompt: userMsg,
       temperature: 0.3,

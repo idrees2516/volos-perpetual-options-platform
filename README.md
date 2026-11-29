@@ -652,6 +652,26 @@ Any other OpenAI-compatible gateway (OpenRouter, LiteLLM, vLLM, Ollama) via
 the generic escape hatch: `OPENAI_COMPAT_BASE_URL` + `OPENAI_COMPAT_API_KEY`
 + `OPENAI_COMPAT_MODEL`.
 
+**Z.ai direct configuration** — the built-in GLM backend itself is
+configurable (this is what a deployment outside this sandbox needs):
+the `z-ai-web-dev-sdk` resolves credentials from `./.z-ai-config` (searched
+before `~/.z-ai-config` and `/etc/.z-ai-config`), and `AI_PROVIDER=zai`
+pins the desk to it. Set `ZAI_API_KEY` (+ optional `ZAI_BASE_URL` with the
+`/v1` prefix, `ZAI_CHAT_ID`, `ZAI_USER_ID`) in the environment and the app
+**materializes `./.z-ai-config` itself** at boot, before the first AI call
+(`src/lib/ai/zai-config.ts` — env wins over any existing file, written
+atomically with mode 600, git-ignored, key never logged). `ZAI_MODEL`
+picks the model (default `glm-4-plus`) for every AI pipeline that does not
+pin one explicitly. `/api/ai/providers` now reports the active Z.ai config
+source (`env` / `project` / `home` / `system` / `none`) next to the model.
+
+```
+AI_PROVIDER=zai          # force the Z.ai GLM backend (no gateway probing)
+ZAI_MODEL=glm-4-plus     # model for generate/stream pipelines
+ZAI_API_KEY=…            # deployment credentials → ./.z-ai-config generated
+ZAI_BASE_URL=https://…/v1
+```
+
 Resilience: the gateway call happens **before** any token is streamed, so on
 failure the request transparently reruns on GLM; a circuit breaker (3
 consecutive failures → 5-minute cooldown) stops paying the timeout on every

@@ -36,6 +36,7 @@ export const SCRIPT_CATEGORIES: ScriptCategory[] = [
   { key: 'risk_exits', label: 'Risk & Exits', description: 'ATR stops, chandelier, sizing' },
   { key: 'meta', label: 'Meta', description: 'bar anatomy, gaps, data quality' },
   { key: 'validation', label: 'Validation', description: 'signal stability, anomaly guards' },
+  { key: 'options', label: 'Options', description: 'Strategy Lab structures compiled into VolScript — the options bridge' },
 ];
 
 export const BUILTIN_SCRIPTS: LibraryScript[] = [
@@ -90,6 +91,199 @@ plot(stLine, "SuperTrend", color.violet, 2)
 flip = ta.cross(stDir, 0) and stDir == 0 ? false : false
 plotshape(stDir == -1, "Up trend", shape.triangleup, location.belowbar, color.teal)
 plotshape(stDir == 1, "Down trend", shape.triangledown, location.abovebar, color.rose)`,
+  },
+  {
+    name: 'AIO Toolkit: Graded Signals',
+    category: 'trend',
+    kind: 'strategy',
+    description:
+      'The Pine v6 "All-in-One Toolkit" (UT-bot ATR trailing signals with volume+trend grading, 13/34 ribbon, BOS/CHoCH structure, targets and stop) — ported from the user\'s Pine source by the verified AI resolver and pinned here; runs and backtests as a strategy.',
+    code: `//@version=1
+// Substitutions: request.security → longer EMAs, loops/arrays → series expressions, color.from_gradient → ternary, removed drawings
+strategy("All-in-One Toolkit: Graded Signals", overlay=true, commission=0.04, initial_capital=100000)
+
+// Inputs
+showSig = input.bool(true, "Show signals")
+sigMode = input.string("Normal + Strong", "Signals to show", ["Strong only", "Normal + Strong", "All (incl. weak)"])
+keyValue = input.float(3.0, "Sensitivity (key value)", minval=0.1, step=0.5)
+atrPeriod = input.int(10, "ATR period", minval=1)
+volMult = input.float(1.2, "Volume >= average x", minval=0, step=0.1)
+trendFlt = input.string("Ribbon", "Trend filter", ["Ribbon", "EMA 200", "Off"])
+emaLen = input.int(200, "EMA filter length", minval=1)
+htfLen = input.int(50, "Higher timeframe EMA", minval=1)
+showLine = input.bool(false, "Show trailing line")
+colorBars = input.bool(true, "Color candles by trend")
+
+showRib = input.bool(true, "Show trend ribbon cloud")
+ribFast = input.int(13, "Ribbon fast EMA", minval=1)
+ribSlow = input.int(34, "Ribbon slow EMA", minval=2)
+greyMode = input.string("Low volume or range", "Grey candles on", ["Low volume or range", "Low volume only", "Range only", "Off"])
+lowVolX = input.float(0.8, "Low volume: 5-bar avg < 50-bar avg x", minval=0.1, step=0.05)
+rangeX = input.float(0.3, "Range: ribbon width < ATR x", minval=0, step=0.05)
+greyC = color.new(#6b6f7a, 0)
+
+showTP = input.bool(true, "Show targets and stop")
+slAtr = input.float(2.0, "Stop = ATR x", minval=0.1, step=0.1)
+tpStep = input.float(1.0, "Target spacing (R)", minval=0.1, step=0.1)
+
+showMS = input.bool(true, "Show BOS / CHoCH")
+msMode = input.string("All", "Breaks to show", ["All", "CHoCH only", "BOS only"])
+swLen = input.int(10, "Swing length", minval=2)
+
+showTL = input.bool(true, "Show auto trendlines")
+tlLen = input.int(20, "Pivot length", minval=3)
+tlMax = input.int(300, "Max line length (bars)", minval=20)
+
+showMF = input.bool(true, "Show money flow profile")
+mfLen = input.int(200, "Lookback (bars)", minval=20, maxval=900)
+mfRows = input.int(15, "Rows", minval=5, maxval=40)
+mfWidth = input.int(30, "Width (bars)", minval=10, maxval=150)
+mfOff = input.int(8, "Offset from last bar", minval=2, maxval=100)
+showPOC = input.bool(true, "Show POC zone")
+showBB = input.bool(true, "Show bull / bear pressure bar")
+
+showTbl = input.bool(true, "Show dashboard")
+tblPos = input.string("Bottom Right", "Dashboard position", ["Top Right", "Bottom Right", "Bottom Left", "Top Left"])
+tf1 = input.string("60", "Trend TF 1")
+tf2 = input.string("240", "Trend TF 2")
+tf3 = input.string("D", "Trend TF 3")
+bullC = color.new(#00e676, 0)
+bearC = color.new(#ff2e55, 0)
+accentC = color.new(#2f6b70, 0)
+textC = color.new(#d1d4dc, 0)
+
+// Core series
+atr14 = ta.atr(14)
+ema = ta.ema(close, emaLen)
+volAvg = ta.sma(volume, 20)
+[dip, dim, adxV] = ta.dmi(14, 14)
+
+// Higher timeframe trends (approximated with longer EMAs)
+htfDir = ta.ema(close, htfLen) > ta.ema(close, htfLen * 2) ? 1 : -1
+t1Dir = ta.ema(close, 50) > ta.ema(close, 100) ? 1 : -1
+t2Dir = ta.ema(close, 50) > ta.ema(close, 100) ? 1 : -1
+t3Dir = ta.ema(close, 50) > ta.ema(close, 100) ? 1 : -1
+
+// Signal engine (ATR trailing stop)
+nLoss = keyValue * ta.atr(atrPeriod)
+var ts = na
+prevTs = nz(ts, 0)
+ts := close > prevTs and close[1] > prevTs ? math.max(prevTs, close - nLoss) : close < prevTs and close[1] < prevTs ? math.min(prevTs, close + nLoss) : close > prevTs ? close - nLoss : close + nLoss
+utDir = close > ts ? 1 : -1
+rawBuy = not na(nLoss) and close > ts and close[1] <= prevTs
+rawSell = not na(nLoss) and close < ts and close[1] >= prevTs
+
+// Trend ribbon + range
+rStep = (ribSlow - ribFast) / 5.0
+r0 = ta.ema(close, ribFast)
+r1 = ta.ema(close, ribFast + int(math.round(rStep)))
+r2 = ta.ema(close, ribFast + int(math.round(2 * rStep)))
+r3 = ta.ema(close, ribFast + int(math.round(3 * rStep)))
+r4 = ta.ema(close, ribFast + int(math.round(4 * rStep)))
+r5 = ta.ema(close, ribSlow)
+ribDir = r0 > r5 ? 1 : -1
+hasVol = ta.cum(nz(volume)) > 0
+isLowVol = hasVol and ta.sma(volume, 5) < ta.sma(volume, 50) * lowVolX
+isRange = math.abs(r0 - r5) < atr14 * rangeX
+isGrey = greyMode == "Low volume or range" ? (isLowVol or isRange) : greyMode == "Low volume only" ? isLowVol : greyMode == "Range only" ? isRange : false
+ribC = isRange ? greyC : (r0 - r5) > 0 ? bullC : bearC
+
+// Plot ribbon
+pR0 = plot(showRib ? r0 : na, "Ribbon fast", color.new(ribC, 15), 2)
+pR1 = plot(showRib ? r1 : na, "Ribbon 2", color.new(ribC, 65), 1)
+pR2 = plot(showRib ? r2 : na, "Ribbon 3", color.new(ribC, 70), 1)
+pR3 = plot(showRib ? r3 : na, "Ribbon 4", color.new(ribC, 75), 1)
+pR4 = plot(showRib ? r4 : na, "Ribbon 5", color.new(ribC, 80), 1)
+pR5 = plot(showRib ? r5 : na, "Ribbon slow", color.new(ribC, 40), 1)
+fill(pR0, pR1, color.new(ribC, 62), "Cloud 1")
+fill(pR1, pR2, color.new(ribC, 70), "Cloud 2")
+fill(pR2, pR3, color.new(ribC, 76), "Cloud 3")
+fill(pR3, pR4, color.new(ribC, 82), "Cloud 4")
+fill(pR4, pR5, color.new(ribC, 87), "Cloud 5")
+
+// Signal grading
+volOk = not hasVol or volume >= nz(volAvg[1]) * volMult
+grade = 0
+if rawBuy or rawSell
+    d = rawBuy ? 1 : -1
+    trendOk = trendFlt == "Ribbon" ? ribDir == d : trendFlt == "EMA 200" ? (d > 0 ? close > ema : close < ema) : true
+    htfOk = htfDir == d
+    grade := not volOk or not trendOk ? 0 : htfOk ? 2 : 1
+
+minGrade = sigMode == "Strong only" ? 2 : sigMode == "Normal + Strong" ? 1 : 0
+sigBuy = rawBuy and grade >= minGrade
+sigSell = rawSell and grade >= minGrade
+strongBuy = sigBuy and grade == 2
+strongSell = sigSell and grade == 2
+
+// Plot signals
+plotshape(showSig and sigBuy, "Buy", shape.triangleup, location.belowbar, bullC)
+plotshape(showSig and sigSell, "Sell", shape.triangledown, location.abovebar, bearC)
+plot(showLine ? ts : na, "Trailing line", utDir > 0 ? color.new(bullC, 30) : color.new(bearC, 30), 1)
+
+// Trend candles
+trendC = isGrey ? greyC : utDir > 0 ? bullC : bearC
+plotcandle(colorBars ? open : na, colorBars ? high : na, colorBars ? low : na, colorBars ? close : na, "Trend candles", color = trendC, wickcolor = trendC, bordercolor = trendC, display = display.pane)
+
+// Targets & stop logic
+risk = slAtr * atr14
+entryPrice = ta.valuewhen(sigBuy or sigSell, close, 0)
+stopLevel = entryPrice - (sigBuy ? risk : -risk)
+target1 = entryPrice + (sigBuy ? risk : -risk)
+target2 = entryPrice + 2 * (sigBuy ? risk : -risk)
+target3 = entryPrice + 3 * (sigBuy ? risk : -risk)
+
+// Plot targets and stop
+plot(showTP and sigBuy or sigSell ? stopLevel : na, "Stop", color.red, 1, plot.style_linebr)
+plot(showTP and sigBuy or sigSell ? target1 : na, "Target 1", color.green, 1, plot.style_linebr)
+plot(showTP and sigBuy or sigSell ? target2 : na, "Target 2", color.green, 1, plot.style_linebr)
+plot(showTP and sigBuy or sigSell ? target3 : na, "Target 3", color.green, 1, plot.style_linebr)
+
+// Market structure (BOS / CHoCH)
+ph = ta.pivothigh(high, swLen, swLen)
+pl = ta.pivotlow(low, swLen, swLen)
+shLv = ta.valuewhen(not na(ph), ph, 0)
+slwLv = ta.valuewhen(not na(pl), pl, 0)
+msDir = ta.valuewhen((not na(ph) and close > shLv) or (not na(pl) and close < slwLv), close > shLv ? 1 : -1, 0)
+
+// Plot market structure breaks
+plotshape(showMS and msMode != "BOS only" and not na(ph) and close > shLv and msDir == -1, "CHoCH", shape.xcross, location.abovebar, bearC)
+plotshape(showMS and msMode != "CHoCH only" and not na(ph) and close > shLv and msDir == 1, "BOS", shape.circle, location.belowbar, bullC)
+plotshape(showMS and msMode != "BOS only" and not na(pl) and close < slwLv and msDir == 1, "CHoCH", shape.xcross, location.belowbar, bullC)
+plotshape(showMS and msMode != "CHoCH only" and not na(pl) and close < slwLv and msDir == -1, "BOS", shape.circle, location.abovebar, bearC)
+
+// Auto trendlines
+tph = ta.pivothigh(high, tlLen, tlLen)
+tpl = ta.pivotlow(low, tlLen, tlLen)
+h1 = ta.valuewhen(not na(tph), tph, 0)
+l1 = ta.valuewhen(not na(tpl), tpl, 0)
+
+// Plot trendlines
+plot(showTL and not na(h1) and not na(tph) and tph < h1 ? h1 : na, "Resistance", color.gray, 1, plot.style_linebr)
+plot(showTL and not na(l1) and not na(tpl) and tpl > l1 ? l1 : na, "Support", color.gray, 1, plot.style_linebr)
+
+// Money flow profile (simplified)
+mfHi = ta.highest(high, mfLen)
+mfLo = ta.lowest(low, mfLen)
+bullPct = ta.valuewhen(bar_index >= mfLen, 100 * ta.sum(close > open ? volume : 0, mfLen) / ta.sum(volume, mfLen), 0)
+
+// Plot bull/bear pressure
+plot(showBB and bar_index >= mfLen ? mfLo - atr14 * 1.2 : na, "BB Base", color.gray, 1, plot.style_linebr)
+plotshape(showBB and bar_index >= mfLen, "Bull %", shape.labelup, location.belowbar, bullC, text="Bull: " + (sigBuy ? "Buy" : "Sell"))
+plotshape(showBB and bar_index >= mfLen, "Bear %", shape.labeldown, location.abovebar, bearC, text="Bear: " + (sigBuy ? "Buy" : "Sell"))
+
+// Dashboard (simplified)
+plotshape(showTbl, "Signal", shape.square, location.top, textC, text="Signal: " + (sigBuy ? "Buy" : sigSell ? "Sell" : "—"))
+plotshape(showTbl, "Trend", shape.square, location.top, textC, text="Trend: " + (utDir > 0 ? "Bull" : utDir < 0 ? "Bear" : "—"))
+plotshape(showTbl, "Structure", shape.square, location.top, textC, text="Structure: " + (msDir > 0 ? "Bull" : msDir < 0 ? "Bear" : "—"))
+
+// Strategy entries and exits
+if sigBuy
+    strategy.entry("L", strategy.long)
+    strategy.exit("L", stop=stopLevel)
+if sigSell
+    strategy.entry("S", strategy.short)
+    strategy.exit("S", stop=stopLevel)`,
   },
   {
     name: 'Donchian Channel',
@@ -877,6 +1071,57 @@ spread = (high - low) / close * 100
 z = (spread - ta.sma(spread, len)) / ta.stdev(spread, len)
 outlier = z > 4
 plotshape(outlier, "Bad print?", shape.cross, location.abovebar, color.rose)`,
+  },
+  {
+    name: 'Long Call — options bridge',
+    category: 'options',
+    kind: 'indicator',
+    description: 'The Strategy Lab → Script Lab bridge sample: a long call marked with Black-Scholes, P&L vs its entry marks. Full structures compile from the Options tab.',
+    code: `//@version=1
+// Strategy Lab → Script Lab bridge · EXPERIMENTAL
+// Marks: Black-Scholes (r=0) at the iv input.
+indicator("Long Call — options bridge", overlay=false)
+iv = input.float(0.60, "Implied vol (decimal, 0.60 = 60%)", minval=0.05, maxval=3.0, step=0.05)
+entryB = input.int(0, "Entry bar index", minval=0)
+entrySpot = ta.valuewhen(bar_index == entryB, close, 0)
+entryTime = ta.valuewhen(bar_index == entryB, time, 0)
+k1 = entrySpot * 1.0
+t1 = math.max(0, (entryTime + 30 * 86400000 - time) / 31557600000)
+m1 = options.bs_call(close, k1, t1, iv)
+me1 = ta.valuewhen(bar_index == entryB, m1, 0)
+p1 = (m1 - me1) * 1 * 1
+pnl = p1
+plot(pnl, "Structure P&L", color.teal, 2, plot.style_area)
+plotshape(bar_index == entryB, "Entry", shape.diamond, location.top, color.amber)
+hline(0, "Zero", color.zinc, hline.style_dotted)`,
+  },
+  {
+    name: 'Everlasting Straddle — options bridge',
+    category: 'options',
+    kind: 'indicator',
+    description: 'The bridge on everlasting natives: a long straddle of perp-option legs, marked with a rolling synthetic expiry equal to the funding period.',
+    code: `//@version=1
+// Strategy Lab → Script Lab bridge · EXPERIMENTAL
+// Everlasting legs: rolling synthetic expiry = funding period.
+indicator("Everlasting Straddle — options bridge", overlay=false)
+iv = input.float(0.60, "Implied vol (decimal, 0.60 = 60%)", minval=0.05, maxval=3.0, step=0.05)
+entryB = input.int(0, "Entry bar index", minval=0)
+entrySpot = ta.valuewhen(bar_index == entryB, close, 0)
+k1 = entrySpot * 0.95
+k2 = entrySpot * 1.05
+t = 7 / 365.25
+m1 = options.bs_call(close, k1, t, iv)
+m2 = options.bs_put(close, k2, t, iv)
+me1 = ta.valuewhen(bar_index == entryB, m1, 0)
+me2 = ta.valuewhen(bar_index == entryB, m2, 0)
+p1 = (m1 - me1) * 1 * 1
+p2 = (m2 - me2) * 1 * 1
+pnl = p1 + p2
+plot(pnl, "Structure P&L", color.teal, 2, plot.style_area)
+plot(p1, "leg 1 · buy perp_option", color.teal, 1)
+plot(p2, "leg 2 · buy perp_option", color.amber, 1)
+plotshape(bar_index == entryB, "Entry", shape.diamond, location.top, color.amber)
+hline(0, "Zero", color.zinc, hline.style_dotted)`,
   },
 ];
 

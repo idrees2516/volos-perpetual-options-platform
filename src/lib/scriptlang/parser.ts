@@ -186,10 +186,16 @@ class Parser {
 
   private parseTernary(): ExprNode {
     const c = this.parseOr();
-    if (this.isOp(this.peek(), '?')) {
+    // wrapped ternary (`cond\n? a : b`): only commit to the line breaks when
+    // a '?' really follows — otherwise the newline still ends the statement
+    if (this.isOp(this.peekPastLineBreaks(), '?')) {
+      this.skipLineBreaks();
       this.next();
+      this.skipLineBreaks();
       const a = this.parseTernary();
+      this.skipLineBreaks();
       if (!this.isOp(this.next(), ':')) this.err('expected : in ternary');
+      this.skipLineBreaks();
       const b = this.parseTernary();
       return { t: 'tern', c, a, b };
     }
@@ -299,17 +305,21 @@ class Parser {
     }
     if (this.isOp(t, '(')) {
       this.next();
+      this.skipLineBreaks();
       const e = this.parseExpr();
+      this.skipLineBreaks();
       if (!this.isOp(this.next(), ')')) this.err('expected )');
       return e;
     }
     if (this.isOp(t, '[')) {
       this.next();
       const items: ExprNode[] = [];
+      this.skipLineBreaks();
       if (!this.isOp(this.peek(), ']')) {
         items.push(this.parseExpr());
         while (this.isOp(this.peek(), ',')) {
           this.next();
+          this.skipLineBreaks();
           items.push(this.parseExpr());
         }
       }
@@ -319,10 +329,25 @@ class Parser {
     this.err(`unexpected token '${t.value || t.type}'`);
   }
 
+  /** NEWLINEs inside parentheses are continuations, not separators — Pine
+   *  allows wrapped calls (long argument lists, tidy ternaries). */
+  private skipLineBreaks(): void {
+    while (this.peek().type === 'NEWLINE') this.pos++;
+  }
+
+  /** Look past line breaks WITHOUT consuming them — used at statement level,
+   *  where the newline still terminates the statement when no '?' follows. */
+  private peekPastLineBreaks(): Token {
+    let i = this.pos;
+    while (this.toks[i]?.type === 'NEWLINE') i++;
+    return this.toks[i] ?? this.toks[this.toks.length - 1];
+  }
+
   private parseCall(): ExprNode {
     const nameTok = this.next(); // IDENT (possibly dotted)
     this.next(); // '('
     const args: Array<{ name?: string; value: ExprNode }> = [];
+    this.skipLineBreaks();
     if (!this.isOp(this.peek(), ')')) {
       for (;;) {
         // named arg? IDENT '=' (but not '==' — lexer handles)
@@ -332,8 +357,10 @@ class Parser {
           this.next(); // '='
         }
         args.push({ name, value: this.parseExpr() });
+        this.skipLineBreaks();
         if (this.isOp(this.peek(), ',')) {
           this.next();
+          this.skipLineBreaks();
           continue;
         }
         break;

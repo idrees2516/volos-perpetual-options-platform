@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 
 import ZAI from 'z-ai-web-dev-sdk';
+import { defaultZaiModel, ensureZaiConfig } from './zai-config';
 import type {
   LanguageModelV1,
   LanguageModelV1CallOptions,
@@ -23,6 +24,10 @@ let zaiPromise: Promise<Awaited<ReturnType<typeof ZAI.create>>> | null = null;
 
 async function getZai() {
   if (!zaiPromise) {
+    // materialize ./.z-ai-config from ZAI_* env before the SDK reads config
+    // (the SDK resolves credentials from fixed file paths at create time —
+    // this is what makes a deployed instance configurable via environment)
+    await ensureZaiConfig();
     zaiPromise = ZAI.create();
   }
   return zaiPromise;
@@ -353,7 +358,7 @@ export async function* sseEvents(reader: ReadableStreamDefaultReader<Uint8Array>
 
 // --- provider -----------------------------------------------------------------
 
-export function createZaiModel(modelId = 'glm-4-plus'): LanguageModelV1 {
+export function createZaiModel(modelId = defaultZaiModel()): LanguageModelV1 {
   const provider: LanguageModelV1 = {
     specificationVersion: 'v1',
     provider: 'zai',
