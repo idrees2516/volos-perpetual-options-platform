@@ -208,6 +208,7 @@ plotshape(signalDn, "Predict Down", style=shape.triangledown, location=location.
     name: "Impulse Breakout Bot",
     category: "tradeiq-ai",
     kind: "strategy",
+    preferredTf: "15m",
     description: "The bot Claude AI built on the channel (video 7, 15m/1h/4h): impulse candle + EMA regime + volume surge entry, ATR stop — replayed here as a strategy backtest.",
     source: { videoId: "MCdzTYIyOJM", title: "Claude AI Built This Trading Bot (15m, 1h, 4h) - Free Strategy", date: "2026-11-24", original: "Impulse Breakout · Claude AI + TradeIQ" },
     code: `//@version=6

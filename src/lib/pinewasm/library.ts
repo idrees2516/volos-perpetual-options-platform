@@ -14,6 +14,7 @@ import { SMART_MONEY_SCRIPTS } from "./scripts/smartmoney";
 import { SCALPING_SCRIPTS } from "./scripts/scalping";
 import { AI_SCRIPTS } from "./scripts/ai";
 import { STRATEGY_SCRIPTS } from "./scripts/strategies";
+import { WEB_STRATEGY_SCRIPTS, WEB_INDICATOR_SCRIPTS } from "./scripts/web";
 
 export type PineCategory = {
   key: string;
@@ -27,6 +28,9 @@ export type PineLibraryScript = {
   kind: "indicator" | "strategy";
   description: string;
   code: string;
+  /** The timeframe this system was BUILT for (from its video) — opening it
+   *  switches the chart + dataset so it backtests on its native bars. */
+  preferredTf?: "1m" | "5m" | "15m" | "30m" | "1h" | "4h" | "1d";
   /** Provenance: the TradeIQ video(s) this script came from. */
   source?: {
     videoId: string;
@@ -34,6 +38,19 @@ export type PineLibraryScript = {
     date: string;
     /** Original TradingView script/author when the video covered a community indicator. */
     original?: string;
+  };
+  /** Provenance: the public web source this script was imported from. */
+  web?: {
+    /** repository / page URL ("" for fresh implementations of public-domain concepts) */
+    url: string;
+    author: string;
+    license: string;
+    /** file path inside the source repo */
+    path?: string;
+    /** original //@version before the auto-migration to v6 */
+    migratedFrom?: "v4" | "v5";
+    /** engine repairs applied on import (exit persistence…) */
+    repaired?: boolean;
   };
 };
 
@@ -45,6 +62,8 @@ export const PINE_CATEGORIES: PineCategory[] = [
   { key: "tradeiq-smart-money", label: "TradeIQ · Smart Money & Liquidity", description: "ICT / SMC concepts: sessions, liquidity sweeps, order blocks" },
   { key: "tradeiq-scalping", label: "TradeIQ · Scalping", description: "Fast-timeframe scalping systems tested on the channel" },
   { key: "tradeiq-ai", label: "TradeIQ · AI Indicators", description: "AI-branded indicators reviewed and rebuilt by TradeIQ" },
+  { key: "web-strategies", label: "Web · Strategy Ports", description: "Verified Pine ports from public GitHub collections — auto-migrated v4/v5 → v6, exit-repaired, backtested on real bars" },
+  { key: "web-indicators", label: "Web · Indicator Ports", description: "Signal indicators & tools from public collections — entry/stop/target lines, divergences, zones" },
   { key: "core", label: "Pine Core", description: "Reference Pine v6 scripts exercising the engine" },
 ];
 
@@ -112,6 +131,8 @@ plot(slow, "SMA 30")
   ...SCALPING_SCRIPTS,
   ...AI_SCRIPTS,
   ...STRATEGY_SCRIPTS,
+  ...WEB_STRATEGY_SCRIPTS,
+  ...WEB_INDICATOR_SCRIPTS,
 ];
 
 export function pineCategoryCounts(): Record<string, number> {

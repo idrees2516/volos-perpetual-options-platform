@@ -61,6 +61,63 @@ export function combosOf(cfg: SweepConfig): Array<Record<string, number>> {
   return out;
 }
 
+// ── smart ladders ─────────────────────────────────────────────────────────────
+
+/** a numeric input the sweep can chew on */
+export interface SweepableInput {
+  key: string;
+  title: string;
+  def: number;
+  minval?: number;
+  maxval?: number;
+  isInt: boolean;
+}
+
+/** round to 1-2 significant digits — human ladders (2, 5, 10, 25…) not 7.333 */
+function nice(v: number, isInt: boolean): number {
+  if (!Number.isFinite(v) || v <= 0) return isInt ? 1 : 0.5;
+  const mag = Math.pow(10, Math.floor(Math.log10(v)));
+  const norm = v / mag;
+  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+  const out = niceNorm * mag;
+  return isInt ? Math.max(1, Math.round(out)) : Number(out.toFixed(4));
+}
+
+/**
+ * A sensible value ladder around the input's DEFAULT — half to double the
+ * video's own setting, 5-9 rungs, ints stay integers. This is what the
+ * variants tab pre-fills so "run sweep" is always one click away.
+ */
+export function suggestAxis(inp: SweepableInput): SweepAxis {
+  const def = Number.isFinite(inp.def) && inp.def > 0 ? inp.def : 10;
+  const lo = Math.max(inp.minval ?? (inp.isInt ? 2 : 0.5), def * 0.5);
+  const hiRaw = def * 2;
+  const hi = Math.min(inp.maxval ?? hiRaw, hiRaw);
+  const step = nice((hi - lo) / 6, inp.isInt);
+  let from = inp.isInt ? Math.max(1, Math.round(lo)) : Number(lo.toFixed(4));
+  let to = inp.isInt ? Math.round(hi) : Number(hi.toFixed(4));
+  if (to <= from) to = from + step * 4;
+  return { key: inp.key, from, to, step };
+}
+
+/**
+ * Keep the sweep axes pointing at inputs that EXIST on the applied strategy:
+ * when a new strategy lands, an axis referencing a gone input is replaced by
+ * a suggested ladder for the first numeric input (axis B is cleared instead).
+ * Returns null when nothing changes — pure, no store access.
+ */
+export function alignVariantCfg(cfg: SweepConfig, inputs: SweepableInput[]): SweepConfig | null {
+  const has = (k: string) => inputs.some((i) => i.key === k);
+  const aOk = cfg.a.key && has(cfg.a.key);
+  const bOk = cfg.b.key && has(cfg.b.key);
+  if (aOk && bOk) return null;
+  const first = inputs[0];
+  return {
+    a: aOk ? cfg.a : first ? suggestAxis(first) : { key: '', from: 10, to: 50, step: 5 },
+    b: bOk ? cfg.b : { key: '', from: 0, to: 0, step: 0 },
+  };
+}
+
 export type VariantVerdict = 'heldUp' | 'curveFit' | 'weak' | 'missed' | 'noTrades' | 'error';
 
 /** one swept combination's outcome */

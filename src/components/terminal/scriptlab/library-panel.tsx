@@ -1,17 +1,21 @@
 'use client';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Script Lab — LibraryPanel. The script browser below the chart, with BOTH
-// engines side by side:
+// Script Lab — LibraryPanel. The script browser below the chart — ONE tab,
+// FOUR sources (minimalism: the options bridge and the dataset live here
+// instead of on the tab strip):
 //
 //   • VolScript — the platform's 18-category curated template library + the
 //     user's saved scripts (SQLite, merged into their categories)
 //   • Pine v6 — the TradeIQ YouTube catalog (47 ports, 8 categories, every
 //     entry carrying the video it came from) + the user's saved pine scripts
+//   • Options — the Strategy Lab bridge (131 options strategies)
+//   • Dataset — symbol / timeframe / window controls + provenance
 //
 // One click on a script opens it in the editor AND runs it: indicators apply
 // as chart studies, strategies apply AND reveal the backtest below — on the
-// OpenAlgo chart above, whatever the language.
+// OpenAlgo chart above, whatever the language. A strategy built for a fast
+// timeframe (1m/5m scalpers) switches the chart to its native bars.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import React, { useEffect, useMemo, useState } from 'react';
@@ -20,12 +24,16 @@ import {
   Shapes, Ruler, Sigma, Cpu, Clock, HeartPulse, Shield, Braces, BadgeCheck,
   ChevronLeft, Search, Trash2, Play, Sparkles, Youtube, TreePine, Braces as VolIcon,
 } from 'lucide-react';
-import { useScriptLab } from '@/stores/scriptlab-store';
+import { useScriptLab, type LibraryView } from '@/stores/scriptlab-store';
 import { SCRIPT_CATEGORIES, BUILTIN_SCRIPTS } from '@/lib/scriptlang/library';
 import { PINE_CATEGORIES, BUILTIN_PINE_SCRIPTS, type PineLibraryScript } from '@/lib/pinewasm/library';
+import { switchChartDataset } from '@/components/terminal/chartdesk/chart-push';
+import { OptionsPanel } from './options-panel';
+import { DataPanel } from './data-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { Database, Layers, Globe } from 'lucide-react';
 
 const CATEGORY_ICONS: Record<string, React.ReactNode> = {
   trend: <TrendingUp className="h-4 w-4" />,
@@ -58,9 +66,64 @@ interface SavedPineScript {
   code: string;
 }
 
+/** the four-way source strip — the ONE switcher at the top of the Library tab */
+function SourceStrip({ source, setSource }: { source: LibraryView; setSource: (v: LibraryView) => void }) {
+  const items: Array<{ id: LibraryView; label: string; icon: React.ReactNode; title: string }> = [
+    { id: 'volscript', label: 'volscript', icon: <VolIcon className="h-3 w-3" />, title: "The platform's VolScript template library + your saved scripts" },
+    { id: 'pine', label: 'pine v6 · tradeiq', icon: <TreePine className="h-3 w-3" />, title: 'Real Pine Script v6 — the TradeIQ YouTube catalog on the PineWASM engine' },
+    { id: 'options', label: 'options', icon: <Layers className="h-3 w-3" />, title: 'EXPERIMENTAL · the Strategy Lab bridge — 131 options strategies compile into the studio' },
+    { id: 'data', label: 'dataset', icon: <Database className="h-3 w-3" />, title: 'Symbol / timeframe / window controls + bars provenance' },
+  ];
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800/60 bg-zinc-950/40 px-2.5 py-1.5">
+      <div className="flex rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+        {items.map((it) => (
+          <button
+            key={it.id}
+            onClick={() => setSource(it.id)}
+            className={`flex items-center gap-1 rounded px-2 py-1 text-[9.5px] font-semibold transition ${
+              source === it.id
+                ? it.id === 'pine'
+                  ? 'bg-violet-950/60 text-violet-300 ring-1 ring-violet-500/30'
+                  : 'bg-teal-950/60 text-teal-300 ring-1 ring-teal-500/30'
+                : 'text-zinc-500 hover:text-zinc-300'
+            }`}
+            title={it.title}
+          >
+            {it.icon} {it.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** the Library tab: four sources, one strip — options + dataset live HERE
+ *  instead of cluttering the tab strip (minimalism). */
 export function LibraryPanel() {
-  const { userScripts, loadScript, deleteUserScript, rerun, bars } = useScriptLab();
-  const [source, setSource] = useState<Source>('volscript');
+  const { libraryView, setLibraryView } = useScriptLab();
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <SourceStrip source={libraryView} setSource={setLibraryView} />
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {libraryView === 'options' && <OptionsPanel />}
+        {libraryView === 'data' && <DataPanel />}
+        {(libraryView === 'volscript' || libraryView === 'pine') && <ScriptBrowser source={libraryView} />}
+      </div>
+    </div>
+  );
+}
+
+/** the script listing — VolScript templates or the TradeIQ pine catalog */
+function ScriptBrowser({ source }: { source: Source }) {
+  const {
+    userScripts,
+    loadScript,
+    deleteUserScript,
+    rerun,
+    bars,
+    tf,
+  } = useScriptLab();
   const [category, setCategory] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [savedPine, setSavedPine] = useState<SavedPineScript[]>([]);
@@ -147,10 +210,16 @@ export function LibraryPanel() {
     return [];
   }, [source, category, query, userScripts, pineScripts]);
 
-  const open = (s: { name: string; code: string; category: string; description: string }) => {
+  const open = (s: { name: string; code: string; category: string; description: string; preferredTf?: string }) => {
+    // a strategy BUILT for a fast timeframe opens on its native bars — the
+    // chart above and the dataset below switch together (1m scalpers on 1m,
+    // the fear&greed scalper on 5m…), so the backtest is honest to the video
+    const wantTf = s.preferredTf;
+    if (wantTf && wantTf !== tf) switchChartDataset({ tf: wantTf });
     loadScript(s);
     // run immediately — bars are already loaded (pine runs on PineWASM,
-    // volscript on the in-page interpreter; the store picks the engine)
+    // volscript on the in-page interpreter; the store picks the engine);
+    // a tf switch re-runs on the fresh bars the moment they land
     if (bars) setTimeout(() => rerun({ code: s.code, inputs: {} }), 0);
   };
 
@@ -160,34 +229,12 @@ export function LibraryPanel() {
 
   return (
     <div className="flex h-full min-h-0 flex-col p-2.5">
-      {/* source switch + search */}
+      {/* search (the source strip above owns the volscript|pine|options|data switch) */}
       <div className="mb-2 flex items-center gap-2">
-        <div className="flex shrink-0 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
-          <button
-            onClick={() => {
-              setSource('volscript');
-              setCategory(null);
-            }}
-            className={`flex items-center gap-1 rounded px-2 py-1 text-[9.5px] font-semibold transition ${
-              !isPine ? 'bg-teal-950/60 text-teal-300 ring-1 ring-teal-500/30' : 'text-zinc-500 hover:text-zinc-300'
-            }`}
-            title="The platform's VolScript template library + your saved scripts"
-          >
-            <VolIcon className="h-3 w-3" /> volscript
-          </button>
-          <button
-            onClick={() => {
-              setSource('pine');
-              setCategory(null);
-            }}
-            className={`flex items-center gap-1 rounded px-2 py-1 text-[9.5px] font-semibold transition ${
-              isPine ? 'bg-violet-950/60 text-violet-300 ring-1 ring-violet-500/30' : 'text-zinc-500 hover:text-zinc-300'
-            }`}
-            title="Real Pine Script v6 — the TradeIQ YouTube catalog on the PineWASM engine"
-          >
-            <TreePine className="h-3 w-3" /> pine v6 · tradeiq
-          </button>
-        </div>
+        <span className="flex shrink-0 items-center gap-1 font-mono text-[9px] font-bold uppercase tracking-wider text-zinc-500">
+          {isPine ? <TreePine className="h-3 w-3 text-violet-400" /> : <VolIcon className="h-3 w-3 text-teal-400" />}
+          {isPine ? 'pine v6' : 'volscript'}
+        </span>
         {category && (
           <Button
             variant="outline"
@@ -258,6 +305,8 @@ export function LibraryPanel() {
             )}
             {listing.map((s) => {
               const src = 'source' in s ? (s as PineLibraryScript).source : undefined;
+              const ptf = 'preferredTf' in s ? (s as PineLibraryScript).preferredTf : undefined;
+              const web = 'web' in s ? (s as PineLibraryScript).web : undefined;
               return (
                 <div
                   key={s.id}
@@ -284,6 +333,14 @@ export function LibraryPanel() {
                           pine v6
                         </span>
                       )}
+                      {ptf && (
+                        <span
+                          className="shrink-0 rounded bg-amber-950/60 px-1 py-px font-mono text-[7px] font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-500/25"
+                          title={`built for the ${ptf} chart — opening switches the chart + dataset to ${ptf}`}
+                        >
+                          {ptf}
+                        </span>
+                      )}
                       {src && (
                         <a
                           href={`https://www.youtube.com/watch?v=${src.videoId}`}
@@ -295,6 +352,42 @@ export function LibraryPanel() {
                         >
                           <Youtube className="h-2.5 w-2.5" /> video
                         </a>
+                      )}
+                      {web && web.url && (
+                        <a
+                          href={web.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`ported from ${web.url} — ${web.author} · ${web.license}${web.migratedFrom ? ` · auto-migrated ${web.migratedFrom} → v6` : ''}${web.repaired ? ' · exit-persistence repaired' : ''}`}
+                          className="flex shrink-0 items-center gap-0.5 text-[7.5px] font-bold uppercase tracking-wider text-sky-400/90 hover:text-sky-300"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Globe className="h-2.5 w-2.5" /> {web.license.split(' ')[0]?.toLowerCase()}
+                        </a>
+                      )}
+                      {web && !web.url && (
+                        <span
+                          className="shrink-0 text-[7.5px] font-bold uppercase tracking-wider text-sky-400/90"
+                          title={`${web.author} — ${web.license}`}
+                        >
+                          fresh v6
+                        </span>
+                      )}
+                      {web?.migratedFrom && (
+                        <span
+                          className="shrink-0 rounded bg-amber-950/60 px-1 py-px font-mono text-[7px] font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-500/25"
+                          title={`auto-migrated ${web.migratedFrom} → v6 on import`}
+                        >
+                          {web.migratedFrom}→v6
+                        </span>
+                      )}
+                      {web?.repaired && (
+                        <span
+                          className="shrink-0 rounded bg-emerald-950/60 px-1 py-px font-mono text-[7px] font-bold uppercase tracking-wider text-emerald-300 ring-1 ring-emerald-500/25"
+                          title="once-at-entry stops/targets captured + re-declared so they persist on the engine"
+                        >
+                          exit-fix
+                        </span>
                       )}
                       {s.user && (
                         <span className="shrink-0 text-[7.5px] font-bold uppercase tracking-wider text-amber-400/90">
@@ -339,7 +432,7 @@ export function LibraryPanel() {
 
       <p className="mt-1.5 border-t border-zinc-800/60 pt-1.5 text-[8.5px] text-zinc-600">
         {isPine
-          ? `${BUILTIN_PINE_SCRIPTS.length} TradeIQ pine v6 ports (youtube-provenanced) · ${savedPine.length} saved by you · real pine on the pinewasm engine`
+          ? `${BUILTIN_PINE_SCRIPTS.length} pine v6 scripts — ${BUILTIN_PINE_SCRIPTS.filter((s) => s.source).length} TradeIQ ports (youtube-provenanced) + ${BUILTIN_PINE_SCRIPTS.filter((s) => s.web).length} verified web ports · ${savedPine.length} saved by you · real pine on the pinewasm engine`
           : `${BUILTIN_SCRIPTS.length} built-in VolScript templates · ${userScripts.length} saved by you · pine v5-style syntax`}
       </p>
     </div>

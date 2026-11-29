@@ -11,7 +11,7 @@
 
 import { create } from 'zustand';
 import { setPersistedString } from '@/hooks/use-persisted-state';
-import { useScriptLab } from '@/stores/scriptlab-store';
+import { useScriptLab, SCRIPTLAB_TFS } from '@/stores/scriptlab-store';
 import { getRegisteredScript } from './volscript-bridge';
 import { getRegisteredPineScript } from './pine-bridge';
 
@@ -53,6 +53,8 @@ export const useChartDesk = create<ChartDeskState>((set) => ({
 export interface ChartDeskHandle {
   addScriptToChart: (code: string, name?: string) => string | null;
   setSymbol: (s: string) => void;
+  /** switch the chart's interval (also drives the script dataset below) */
+  setInterval: (tf: string) => void;
 }
 
 let handle: ChartDeskHandle | null = null;
@@ -103,4 +105,31 @@ export function pushScriptToChart(code: string, name?: string) {
   useChartDesk.getState().setPending({ code, name: name ?? 'Script' });
   setPersistedString('volos-view', 'chartdesk');
   return 'queued';
+}
+
+/** Switch the whole studio's dataset — chart + scriptlab panel together.
+ *
+ *  With the Chart Desk mounted, the widget itself switches (its interval
+ *  pills + persisted layout follow) and the symbol/interval events flow into
+ *  the script dataset, so the backtest below always runs on the chart's own
+ *  bars. Without it (the standalone Script Lab), the scriptlab store moves
+ *  directly. Used by the library (a scalping strategy opens on its NATIVE
+ *  timeframe — 1m/5m — not whatever the chart was on) and the optimize
+ *  quick-picks / matrix apply. */
+export function switchChartDataset(d: { symbol?: string; tf?: string }): void {
+  const h = getChartDeskHandle();
+  if (h) {
+    if (d.symbol) h.setSymbol(d.symbol);
+    if (d.tf) h.setInterval(d.tf);
+    return;
+  }
+  const lab = useScriptLab.getState();
+  const TF_SET = new Set<string>(SCRIPTLAB_TFS);
+  const patch: { symbol?: string; tf?: (typeof SCRIPTLAB_TFS)[number] } = {};
+  if (d.symbol && d.symbol !== lab.symbol) patch.symbol = d.symbol;
+  if (d.tf && TF_SET.has(d.tf) && d.tf !== lab.tf) patch.tf = d.tf as (typeof SCRIPTLAB_TFS)[number];
+  if (patch.symbol || patch.tf) {
+    lab.setDataset(patch);
+    void lab.refreshBars();
+  }
 }

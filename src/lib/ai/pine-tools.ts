@@ -46,7 +46,7 @@ export const pineTools = {
         name: { type: 'string', description: 'a script name from pine_catalog (e.g. "UT Bot Alerts")' },
         code: { type: 'string', description: 'full Pine Script v6 source (//@version=6 …) — overrides name' },
         symbol: { type: 'string', enum: ['BTC', 'ETH', 'SOL'], description: 'market (default BTC)' },
-        tf: { type: 'string', enum: [...TF_KEYS], description: '5m|15m|30m|1h|4h|1d (default 1h)' },
+        tf: { type: 'string', enum: [...TF_KEYS], description: '1m|5m|15m|30m|1h|4h|1d (default 1h)' },
         limit: { type: 'number', description: 'bar window 60–1000 (default 500)' },
       },
     }),

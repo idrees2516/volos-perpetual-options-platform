@@ -16,11 +16,13 @@
 
 import React, { useMemo } from 'react';
 import {
-  SlidersHorizontal, Play, Square, Loader2, Trophy, Check, X, Zap, TreePine,
+  SlidersHorizontal, Play, Square, Loader2, Trophy, Check, X, Zap, TreePine, ArrowRight,
 } from 'lucide-react';
 import { useScriptLab } from '@/stores/scriptlab-store';
 import { combosOf, MAX_COMBOS } from '@/lib/scriptlang/variants';
 import type { VariantRun } from '@/lib/scriptlang/variants';
+import { BUILTIN_PINE_SCRIPTS } from '@/lib/pinewasm/library';
+import { switchChartDataset } from '@/components/terminal/chartdesk/chart-push';
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -29,6 +31,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 function pct(v: number): string {
   return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`;
 }
+
+/** the quick-pick presets — strategies that TRADE (so the sweep table is
+ *  interesting from the first run), each on the dataset it was built for.
+ *  ORB headlines: 100+ trades on BTC 1h. */
+const QUICK_PICKS: Array<{ name: string; symbol: string; tf: string; why: string }> = [
+  { name: 'Opening Range Breakout', symbol: 'BTC', tf: '1h', why: 'trades 100+ times on BTC 1h — the richest sweep table' },
+  { name: 'Scalping Combo 1m', symbol: 'BTC', tf: '1m', why: 'the 1m scalper on its native chart' },
+  { name: 'Impulse Breakout Bot', symbol: 'BTC', tf: '15m', why: 'the AI-built breakout on its 15m chart' },
+  { name: 'Turtle Donchian System', symbol: 'BTC', tf: '4h', why: 'the classic trend system, slow-burn sweep' },
+];
 
 const VERDICT_META: Record<VariantRun['verdict'], { label: string; cls: string }> = {
   heldUp: { label: 'held up oos', cls: 'bg-emerald-950/70 text-emerald-300 ring-1 ring-emerald-500/30' },
@@ -101,6 +113,7 @@ export function VariantsPanel() {
     result, scriptName, scriptEngine, bars, variantCfg, setVariantCfg,
     variantRuns, variantRunning, variantProgress, runVariantSweep, abortVariantSweep,
     applyVariant, variantBestId, loopCriteria, setLoopConfig, loopTrainPct,
+    loadScript, rerun,
   } = useScriptLab();
 
   // numeric inputs of the applied strategy — the sweepable settings
@@ -134,14 +147,39 @@ export function VariantsPanel() {
 
   if (!isStrategy) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 text-zinc-600">
+      <div className="flex h-full flex-col items-center justify-center gap-2.5 text-zinc-600">
         <SlidersHorizontal className="h-5 w-5 opacity-60" />
         <p className="text-[11px]">variant sweep — optimization settings</p>
-        <p className="max-w-[280px] text-center text-[9px] leading-relaxed text-zinc-700">
-          open a <span className="text-violet-300">strategy()</span> script (any VolScript template or a TradeIQ pine v6
-          port from the Library) — then pick its inputs here and every value combination gets backtested,
-          scored in-sample AND out-of-sample, and the best applies back to the chart.
+        <p className="max-w-[300px] text-center text-[9px] leading-relaxed text-zinc-700">
+          open a <span className="text-violet-300">strategy()</span> script — or start from a quick pick below; the sweep
+          axes pre-fill from the strategy's own settings, every combination gets backtested in-sample AND
+          out-of-sample, and the best applies back to the chart.
         </p>
+        {/* quick picks — one click loads the strategy on its best dataset */}
+        <div className="mt-1 flex max-w-[560px] flex-wrap items-center justify-center gap-1.5">
+          {QUICK_PICKS.map((p) => {
+            const hit = BUILTIN_PINE_SCRIPTS.find((s) => s.name === p.name);
+            if (!hit) return null;
+            return (
+              <button
+                key={p.name}
+                onClick={() => {
+                  const { symbol, tf: curTf } = useScriptLab.getState();
+                  if (p.symbol !== symbol || p.tf !== curTf) switchChartDataset({ symbol: p.symbol, tf: p.tf });
+                  loadScript({ name: hit.name, code: hit.code, category: hit.category, description: hit.description });
+                  if (bars) setTimeout(() => rerun({ code: hit.code, inputs: {} }), 0);
+                }}
+                title={p.why}
+                className="group flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/50 px-2.5 py-1 text-[9px] font-medium text-zinc-400 transition hover:border-violet-700/60 hover:bg-violet-950/40 hover:text-violet-200"
+              >
+                <TreePine className="h-2.5 w-2.5 text-violet-400/80" />
+                {p.name}
+                <span className="font-mono text-[8px] text-zinc-600 group-hover:text-violet-300/80">{p.symbol} · {p.tf}</span>
+                <ArrowRight className="h-2.5 w-2.5 opacity-0 transition group-hover:opacity-100" />
+              </button>
+            );
+          })}
+        </div>
       </div>
     );
   }

@@ -1,4 +1,4 @@
-// GET /api/scriptlab/bars?symbol=BTC&tf=5m|15m|30m|1h|4h|1d&limit=1000 —
+// GET /api/scriptlab/bars?symbol=BTC&tf=1m|5m|15m|30m|1h|4h|1d&limit=1000 —
 // OHLCV(+taker-buy) bars for the VolScript engine. Same store-first ladder
 // as /api/quant/indicators (SQLite kline mirror → aggregation → live sweep),
 // so scripts, backtests and the AI all compute on the same numbers.
