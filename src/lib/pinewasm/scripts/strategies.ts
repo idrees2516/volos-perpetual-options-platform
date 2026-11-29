@@ -65,9 +65,14 @@ a = ta.atr(14)
 longEntry = structure == 1 and biasUp and low < nz(lastLow, low) and close > nz(lastLow, close)
 plot(lastHigh, "Liquidity High", color=color.new(color.red, 40), style=plot.style_stepline)
 plot(lastLow, "Liquidity Low", color=color.new(color.green, 40), style=plot.style_stepline)
+var float smcStop = na
+var float smcTgt = na
 if longEntry and strategy.position_size == 0
     strategy.entry("smc", strategy.long)
-    strategy.exit("smc exit", "smc", stop=close - stopAtr * a, limit=close + stopAtr * a * rr)
+    smcStop := close - stopAtr * a
+    smcTgt := close + stopAtr * a * rr
+if strategy.position_size > 0
+    strategy.exit("smc exit", "smc", stop=smcStop, limit=smcTgt)
 if strategy.position_size > 0 and structure == -1
     strategy.close("smc")
 plotshape(longEntry, "SMC Entry", style=shape.triangleup, location=location.belowbar, color=color.aqua, size=size.small)
@@ -94,9 +99,12 @@ a = ta.atr(atrLen)
 qty = math.max(0.001, strategy.equity * riskPct / 100 / (2 * a))
 plot(f, "Fast", color=color.new(color.teal, 40))
 plot(s, "Slow", color=color.orange)
+var float mmStop = na
 if longSignal
     strategy.entry("mm", strategy.long, qty=qty)
-    strategy.exit("mm stop", "mm", stop=close - 2 * a)
+    mmStop := close - 2 * a
+if strategy.position_size > 0
+    strategy.exit("mm stop", "mm", stop=mmStop)
 if exitSignal and strategy.position_size > 0
     strategy.close("mm")
 plotshape(longSignal, "Enter", style=shape.triangleup, location=location.belowbar, color=color.teal, size=size.tiny)
@@ -121,9 +129,14 @@ pullback = low < ta.lowest(low, 10)[1] and close > trend
 trigger = ta.crossover(close, ta.highest(close, 5)[1]) and r > 50
 entry = pullback[1] and trigger and close > trend
 plot(trend, "Trend EMA", color=color.orange, linewidth=2)
+var float svStop = na
+var float svTgt = na
 if entry and strategy.position_size == 0
     strategy.entry("survivor", strategy.long)
-    strategy.exit("survivor exit", "survivor", stop=close - stopAtr * a, limit=close + stopAtr * a * rr)
+    svStop := close - stopAtr * a
+    svTgt := close + stopAtr * a * rr
+if strategy.position_size > 0
+    strategy.exit("survivor exit", "survivor", stop=svStop, limit=svTgt)
 if strategy.position_size > 0 and close < trend
     strategy.close("survivor")
 plotshape(entry, "Entry", style=shape.labelup, location=location.belowbar, color=color.green, text="S", textcolor=color.white, size=size.small)

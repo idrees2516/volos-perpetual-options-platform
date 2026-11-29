@@ -25,11 +25,17 @@ k = ta.sma(ta.stoch(close, close, close, stochLen), 3)
 d = ta.sma(k, 3)
 trendUp = fast > slow
 trigger = ta.crossover(k, d) and k < 60
+a14 = ta.atr(14)
 plot(fast, "EMA 9", color=color.new(color.teal, 30))
 plot(slow, "EMA 21", color=color.new(color.orange, 30))
+var float scStop = na
+var float scTgt = na
 if inSession and trendUp and trigger and strategy.position_size == 0
     strategy.entry("scalp", strategy.long)
-    strategy.exit("tp/sl", "scalp", stop=close - stopAtr * ta.atr(14), limit=close + tgtAtr * ta.atr(14))
+    scStop := close - stopAtr * a14
+    scTgt := close + tgtAtr * a14
+if strategy.position_size > 0
+    strategy.exit("tp/sl", "scalp", stop=scStop, limit=scTgt)
 bgcolor(inSession ? color.new(color.blue, 95) : na)
 plotshape(inSession and trendUp and trigger, "Entry", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny)
 `,
@@ -48,9 +54,12 @@ insideBar = high < high[1] and low > low[1]
 motherBreak = insideBar[1] and close > high[2]
 trendUp = close > ta.ema(close, emaLen)
 plot(ta.ema(close, emaLen), "Trend EMA", color=color.orange)
+var float ibStop = na
 if motherBreak and trendUp and strategy.position_size == 0
     strategy.entry("long", strategy.long)
-    strategy.exit("ib stop", "long", stop=low[2])
+    ibStop := low[2]
+if strategy.position_size > 0
+    strategy.exit("ib stop", "long", stop=ibStop)
 // exit on the trend flip or a close back under the mother low
 if strategy.position_size > 0 and close < low[2]
     strategy.close("long")
@@ -85,9 +94,14 @@ else if not inRange and inRange[1]
 breakoutUp = rangeDone and close > orHigh
 plot(orHigh, "OR High", color=color.new(color.teal, 30), style=plot.style_stepline)
 plot(orLow, "OR Low", color=color.new(color.teal, 30), style=plot.style_stepline)
+var float orbStop = na
+var float orbTgt = na
 if breakoutUp and strategy.position_size == 0
     strategy.entry("orb", strategy.long)
-    strategy.exit("orb exit", "orb", stop=(orHigh + orLow) / 2, limit=orHigh + (orHigh - orLow))
+    orbStop := (orHigh + orLow) / 2
+    orbTgt := orHigh + (orHigh - orLow)
+if strategy.position_size > 0
+    strategy.exit("orb exit", "orb", stop=orbStop, limit=orbTgt)
 if strategy.position_size > 0 and close < orLow
     strategy.close("orb")
 bgcolor(inRange ? color.new(color.blue, 93) : na)
@@ -112,10 +126,16 @@ extremeFear = sentiment < 15
 extremeGreed = sentiment > 85
 reversalUp = extremeFear and close > open and close > close[1]
 reversalDown = extremeGreed and close < open and close < close[1]
+fgAtr = ta.atr(14)
 plot(sentiment * close / 100, title="sentiment-scaled", display=display.none)
+var float fgStop = na
+var float fgTgt = na
 if reversalUp and strategy.position_size == 0
     strategy.entry("fear long", strategy.long)
-    strategy.exit("fear exit", "fear long", stop=low - ta.atr(14), limit=close + 2 * ta.atr(14))
+    fgStop := low - fgAtr
+    fgTgt := close + 2 * fgAtr
+if strategy.position_size > 0
+    strategy.exit("fear exit", "fear long", stop=fgStop, limit=fgTgt)
 if reversalDown and strategy.position_size > 0
     strategy.close("fear long")
 plotshape(reversalUp, "Fear Buy", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.tiny)
