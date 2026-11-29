@@ -301,8 +301,22 @@ function plotStats(data: number[]): { last: number; mean: number; stdev: number;
 
 // ── the panel ────────────────────────────────────────────────────────────────
 
-export function PerformancePanel() {
-  const { result, bars, symbol, tf } = useScriptLab();
+export function PerformancePanel({
+  resultOverride,
+  barsOverride,
+  symbolOverride,
+  tfOverride,
+}: {
+  resultOverride?: import('@/lib/scriptlang/types').RunResult | null;
+  barsOverride?: import('@/lib/scriptlang/types').ScriptBar[] | null;
+  symbolOverride?: string;
+  tfOverride?: string;
+} = {}) {
+  const sl = useScriptLab();
+  const result = resultOverride !== undefined ? resultOverride : sl.result;
+  const bars = barsOverride !== undefined ? barsOverride : sl.bars;
+  const symbol = symbolOverride ?? sl.symbol;
+  const tf = tfOverride ?? sl.tf;
 
   const bt = result?.ok && result.kind === 'strategy' ? result.backtest : null;
   const derived = useMemo(() => (bt ? deriveStats(bt, bars) : null), [bt, bars]);

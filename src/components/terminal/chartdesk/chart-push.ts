@@ -13,6 +13,7 @@ import { create } from 'zustand';
 import { setPersistedString } from '@/hooks/use-persisted-state';
 import { useScriptLab } from '@/stores/scriptlab-store';
 import { getRegisteredScript } from './volscript-bridge';
+import { getRegisteredPineScript } from './pine-bridge';
 
 // ── chartdesk store (non-persisted UI state; the widget persists its own) ─────
 
@@ -23,10 +24,13 @@ interface ChartDeskState {
   scripts: string[]; // registered script names
   /** a script pushed while the chart was unmounted — added on next mount */
   pending: { code: string; name: string } | null;
+  /** a PINE script pushed while the chart was unmounted (PineWASM engine) */
+  pendingPine: { code: string; name: string } | null;
   setDataset: (d: { symbol?: string; tf?: string }) => void;
   setStatus: (s: string) => void;
   pushScriptName: (name: string) => void;
   setPending: (p: { code: string; name: string } | null) => void;
+  setPendingPine: (p: { code: string; name: string } | null) => void;
 }
 
 export const useChartDesk = create<ChartDeskState>((set) => ({
@@ -35,11 +39,13 @@ export const useChartDesk = create<ChartDeskState>((set) => ({
   status: 'connecting…',
   scripts: [],
   pending: null,
+  pendingPine: null,
   setDataset: (d) => set((s) => ({ symbol: d.symbol ?? s.symbol, tf: d.tf ?? s.tf })),
   setStatus: (status) => set({ status }),
   pushScriptName: (name) =>
     set((s) => ({ scripts: s.scripts.includes(name) ? s.scripts : [...s.scripts, name] })),
   setPending: (pending) => set({ pending }),
+  setPendingPine: (pendingPine) => set({ pendingPine }),
 }));
 
 // ── the widget handle Script Lab pushes scripts onto ─────────────────────────
@@ -60,8 +66,20 @@ export function getChartDeskHandle(): ChartDeskHandle | null {
 /** one-click "open this script's code in the editor" — chart → the pine editor.
  *  In the Chart Desk studio the editor is the panel right below the chart, so
  *  the code opens in place; only when the studio is NOT mounted does it fall
- *  back to switching over to the standalone Script Lab view. */
+ *  back to switching over to the standalone Script Lab view. Pine (`pine:`
+ *  prefixed) studies open in the Pine Lab instead. */
 export function openScriptInEditor(descriptorId: string) {
+  if (descriptorId.startsWith('pine:')) {
+    void import('@/stores/pine-store').then(({ usePineLab, rehydratePineLab }) => {
+      rehydratePineLab();
+      const script = getRegisteredPineScript(descriptorId);
+      if (script) {
+        usePineLab.getState().loadScript(script.name, script.code, 'my-pine', 'from the Chart Desk');
+      }
+      setPersistedString('volos-view', 'pinelab');
+    });
+    return;
+  }
   const script = getRegisteredScript(descriptorId);
   const lab = useScriptLab.getState();
   if (script) {

@@ -28,6 +28,7 @@ import { ChainView } from '@/components/terminal/chain-view';
 import { TradeView } from '@/components/terminal/trade-view';
 import { PaperView } from '@/components/terminal/paper-view';
 import { ScriptLabView } from '@/components/terminal/scriptlab/scriptlab-view';
+import { PineLabView } from '@/components/terminal/pine/pine-lab-view';
 import { MentalModelsView } from '@/components/terminal/models/mental-models-view';
 import { StudioView } from '@/components/terminal/studio/studio-view';
 import { PriceChartView } from '@/components/terminal/chartdesk/price-chart-view';
@@ -36,7 +37,7 @@ import { useCopilot } from '@/stores/copilot-store';
 import { rehydrateStrategy } from '@/stores/strategy-store';
 import { usePersistedFlag } from '@/hooks/use-persisted-flag';
 
-const VALID_VIEWS: ViewId[] = ['strategies', 'models', 'studio', 'gamma', 'quant', 'orderflow', 'forecast', 'chain', 'trade', 'paper', 'scriptlab', 'chartdesk'];
+const VALID_VIEWS: ViewId[] = ['strategies', 'models', 'studio', 'gamma', 'quant', 'orderflow', 'forecast', 'chain', 'trade', 'paper', 'scriptlab', 'chartdesk', 'pinelab'];
 
 function Terminal() {
   // The active workspace persisted as an external store — restored without a
@@ -72,6 +73,7 @@ function Terminal() {
           {view === 'trade' && <TradeView onOpenBuilder={() => setView('strategies')} />}
           {view === 'paper' && <PaperView />}
           {view === 'scriptlab' && <ScriptLabView />}
+          {view === 'pinelab' && <PineLabView />}
           {view === 'chartdesk' && <PriceChartView />}
         </Workbench>
         <CopilotPanel view={view} onView={setView} />

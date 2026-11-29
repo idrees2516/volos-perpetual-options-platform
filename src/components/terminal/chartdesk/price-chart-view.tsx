@@ -38,6 +38,7 @@ import { useCopilot } from '@/stores/copilot-store';
 import { BUILTIN_SCRIPTS, defaultScript } from '@/lib/scriptlang/library';
 import { CHART_TFS, createVolosFeed } from './volos-feed';
 import { registerVolScript, slugifyScript } from './volscript-bridge';
+import { registerPineStudies, setPinePushTarget, slugifyPineScript, createPineRunner, registerPineScript } from './pine-bridge';
 import { useChartDesk, setChartDeskHandle, openScriptInEditor } from './chart-push';
 import { ScriptPanel, SplitDivider } from '@/components/terminal/scriptlab/script-panel';
 
@@ -196,8 +197,39 @@ export function PriceChartView() {
         // the deep loop: a study's SOURCE button opens its code in the pine
         // editor directly below (same studio — no view switch)
         w.chart.on('indicatorSource', (p) => {
-          if (p?.indicatorId?.startsWith('volscript:')) openScriptInEditor(p.indicatorId);
+          if (p?.indicatorId?.startsWith('volscript:') || p?.indicatorId?.startsWith('pine:')) openScriptInEditor(p.indicatorId);
         });
+
+        // PINE studies register as soon as the engine worker is warm (the
+        // 10MB wasm compiles off-thread — never blocks the chart boot). The
+        // pending pine push re-adds itself here, and later pushes flow
+        // through the pine push target below.
+        setPinePushTarget(async (id, name, code) => {
+          try {
+            await registerPineScript(core.registerIndicator as never, id, name, code, createPineRunner());
+            w.chart.addIndicator(id);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        void (async () => {
+          try {
+            const pendingPine = useChartDesk.getState().pendingPine;
+            useChartDesk.getState().setPendingPine(null);
+            await registerPineStudies(core.registerIndicator as never, null);
+            if (pendingPine) {
+              try {
+                w.chart.addIndicator(`pine:${slugifyPineScript(pendingPine.name)}`);
+                store.pushScriptName(pendingPine.name);
+              } catch {
+                /* compile error in the queued pine script */
+              }
+            }
+          } catch {
+            /* pine engine cold — the picker still has the volscript + builtin studies */
+          }
+        })();
 
         // expose the handle the editor / AI desk pushes scripts through
         setChartDeskHandle({
@@ -275,6 +307,7 @@ export function PriceChartView() {
     return () => {
       dead = true;
       setChartDeskHandle(null);
+      setPinePushTarget(null);
       try {
         widget?.destroy();
       } catch {
