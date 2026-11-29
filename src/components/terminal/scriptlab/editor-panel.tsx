@@ -12,13 +12,14 @@
 
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  Play, Save, FilePlus2, CircleAlert, CircleCheck, Loader2, ChartCandlestick, Sparkles, Wand2,
+  Play, Save, FilePlus2, CircleAlert, CircleCheck, Loader2, ChartCandlestick, Sparkles, Wand2, Upload,
 } from 'lucide-react';
 import { useScriptLab } from '@/stores/scriptlab-store';
 import { SCRIPT_CATEGORIES } from '@/lib/scriptlang/library';
 import { pushScriptToChart } from '@/components/terminal/chartdesk/chart-push';
 import { CodeEditor } from './code-editor';
 import { AiPanel } from './ai-panel';
+import { ImportPineDialog } from './import-pine-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -30,6 +31,7 @@ const SOURCE_SERIES = [
 ] as const;
 
 export function EditorPanel() {
+  const [importOpen, setImportOpen] = useState(false);
   const {
     scriptName,
     scriptCode,
@@ -148,6 +150,15 @@ export function EditorPanel() {
             <FilePlus2 className="h-3 w-3" /> strat
           </Button>
           <Button
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1 border-violet-800/60 bg-violet-950/40 px-2 text-[10px] text-violet-300 hover:bg-violet-900/40"
+            onClick={() => setImportOpen(true)}
+            title="Import Pine v3-v6 — paste, load a .pine file, or fetch from a URL (auto-migrates v4/v5 → v6 and repairs engine traps)"
+          >
+            <Upload className="h-3 w-3" /> import
+          </Button>
+          <Button
             size="sm"
             className="h-7 gap-1 bg-teal-600 px-2.5 text-[10px] font-semibold text-zinc-950 hover:bg-teal-500"
             onClick={() => rerun()}
@@ -235,20 +246,27 @@ export function EditorPanel() {
                       ))}
                     </SelectContent>
                   </Select>
-                ) : (
-                  <Select value={String(inputs[inp.key] ?? inp.def)} onValueChange={(v) => setInput(inp.key, v)}>
-                    <SelectTrigger className="h-6 w-[130px] border-zinc-800 bg-zinc-950 text-[10.5px]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-64">
-                      {(inp.options ?? [String(inp.def)]).map((o) => (
-                        <SelectItem key={o} value={o} className="text-[10.5px]">
-                          {o}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
+                ) : (() => {
+                  // defensive: imported scripts can declare empty-string options
+                  // (Radix Select throws on SelectItem value="") — filter them
+                  const rawOpts = (inp.options ?? [inp.def]).map((o) => String(o));
+                  const opts = rawOpts.filter((o) => o.length > 0);
+                  const safe = opts.length ? opts : ['—'];
+                  return (
+                    <Select value={String(inputs[inp.key] ?? inp.def)} onValueChange={(v) => setInput(inp.key, v)}>
+                      <SelectTrigger className="h-6 w-[130px] border-zinc-800 bg-zinc-950 text-[10.5px]">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="max-h-64">
+                        {safe.map((o) => (
+                          <SelectItem key={o} value={o} className="text-[10.5px]">
+                            {o}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  );
+                })()}
               </label>
             ))}
           </div>
@@ -291,6 +309,9 @@ export function EditorPanel() {
           <AiPanel />
         </aside>
       )}
+
+      {/* the pine import flow — paste / file / URL, auto-migrated + repaired */}
+      <ImportPineDialog open={importOpen} onOpenChange={setImportOpen} />
     </div>
   );
 }

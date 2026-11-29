@@ -11,7 +11,7 @@
 
 import { create } from 'zustand';
 import { setPersistedString } from '@/hooks/use-persisted-state';
-import { useScriptLab } from '@/stores/scriptlab-store';
+import { useScriptLab, SCRIPTLAB_TFS } from '@/stores/scriptlab-store';
 import { getRegisteredScript } from './volscript-bridge';
 import { getRegisteredPineScript } from './pine-bridge';
 
@@ -124,9 +124,10 @@ export function switchChartDataset(d: { symbol?: string; tf?: string }): void {
     return;
   }
   const lab = useScriptLab.getState();
-  const patch: { symbol?: string; tf?: string } = {};
+  const TF_SET = new Set<string>(SCRIPTLAB_TFS);
+  const patch: { symbol?: string; tf?: (typeof SCRIPTLAB_TFS)[number] } = {};
   if (d.symbol && d.symbol !== lab.symbol) patch.symbol = d.symbol;
-  if (d.tf && d.tf !== lab.tf) patch.tf = d.tf;
+  if (d.tf && TF_SET.has(d.tf) && d.tf !== lab.tf) patch.tf = d.tf as (typeof SCRIPTLAB_TFS)[number];
   if (patch.symbol || patch.tf) {
     lab.setDataset(patch);
     void lab.refreshBars();

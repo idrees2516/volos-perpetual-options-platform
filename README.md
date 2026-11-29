@@ -519,6 +519,45 @@ bar replay, alerts, objects/data panels, touch layout):
   script onto this chart (works even when the desk is closed — queued and added
   on boot). Saved layouts restore studies across reloads.
 
+## Pine Script v6 — the engine, the 97-script catalog, and the import pipeline
+
+Everything pine runs on the **PineWASM engine** (rust → wasm, in-browser/offline).
+The catalog (`Library → pine v6`) is **97 scripts**:
+
+- **47 TradeIQ ports** (8 categories, every entry carrying the YouTube video it
+  came from) + 2 core references,
+- **48 verified web ports** — harvested from public MIT/MPL-2.0 GitHub strategy
+  collections (Alorse, Quant-Edge, WavesUnchained, TradingSignalBot), each one
+  pulled through the import pipeline and **verified on real venue bars**
+  (BTC 1h/15m/4h + ETH 1h, 1000 bars each) before shipping: strategies only
+  made the cut when they compiled, traded and closed positions honestly —
+  no same-bar round trips, no positions held to the last bar. Provenance
+  (repo URL, author, license, original pine version) travels with every entry.
+
+**The import pipeline** (`src/lib/pinewasm/migrate.ts`) makes ANY pine script
+runnable — pasted, uploaded, or fetched from a URL:
+
+- **v4/v5 → v6 auto-migration** — typed `input.int/float/string/source`
+  rewrites (the engine only accepts *typed* inputs in `ta.*` calls),
+  `ta.*`/`math.*`/`str.*`/`request.security` renames, `study()→indicator()`,
+  `iff()→ternary`, boolean direction args → `strategy.long/short`,
+  `transp=` folding into `color.new()`, bare v4 color names.
+- **exit-persistence repair** — `strategy.exit` declared once inside the entry
+  `if` does not persist on this engine (TradingView keeps such orders alive):
+  stop/limit levels are captured into `var float`s at entry and the exit is
+  re-declared every bar while in position, gated to the bar AFTER entry (the
+  engine fills same-bar; TradingView fills at next bar open).
+- **engine normalization** — `initial_capital=` dropped from strategy headers
+  (small capital + fraction-of-equity sizing rounds order qty to 0 → zero
+  fills).
+
+Import UI: the editor's **import** button opens a dialog with two modes —
+**paste/file** (any v3-v6 source, live migration badges + change log) and
+**from URL** (any page URL — the server fetches it via
+[Firecrawl](https://firecrawl.dev) when `FIRECRAWL_API_KEY` is set, plain
+fetch otherwise, extracts every pine code block and lists them for one-click
+import). `POST /api/scriptlab/import-url`.
+
 Captures: `docs/assets/chartdesk-captures/`.
 
 ## Next.js API (port 3000)
@@ -533,6 +572,9 @@ GET  /api/chain                  normalized live chains across venues
 GET  /api/chartdesk/bars         deep paged OHLCV for the Chart Desk widget
                                  (SQLite mirror → Binance → OKX fallback;
                                  from/to/countBack, up to 5000 bars back)
+POST /api/scriptlab/import-url   fetch a web page (Firecrawl when configured)
+                                 and return every pine code block found for
+                                 one-click import into the editor
 ```
 
 ## HTTP API (port 3031, all camelCase JSON)

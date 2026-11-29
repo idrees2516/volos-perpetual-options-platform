@@ -33,7 +33,7 @@ import { DataPanel } from './data-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { TreePine, Database, Layers } from 'lucide-react';
+import { Database, Layers, Globe } from 'lucide-react';
 
 const CATEGORY_ICONS: Record<string, React.ReactNode> = {
   trend: <TrendingUp className="h-4 w-4" />,
@@ -305,6 +305,8 @@ function ScriptBrowser({ source }: { source: Source }) {
             )}
             {listing.map((s) => {
               const src = 'source' in s ? (s as PineLibraryScript).source : undefined;
+              const ptf = 'preferredTf' in s ? (s as PineLibraryScript).preferredTf : undefined;
+              const web = 'web' in s ? (s as PineLibraryScript).web : undefined;
               return (
                 <div
                   key={s.id}
@@ -331,12 +333,12 @@ function ScriptBrowser({ source }: { source: Source }) {
                           pine v6
                         </span>
                       )}
-                      {'preferredTf' in s && s.preferredTf && (
+                      {ptf && (
                         <span
                           className="shrink-0 rounded bg-amber-950/60 px-1 py-px font-mono text-[7px] font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-500/25"
-                          title={`built for the ${s.preferredTf} chart — opening switches the chart + dataset to ${s.preferredTf}`}
+                          title={`built for the ${ptf} chart — opening switches the chart + dataset to ${ptf}`}
                         >
-                          {s.preferredTf}
+                          {ptf}
                         </span>
                       )}
                       {src && (
@@ -350,6 +352,42 @@ function ScriptBrowser({ source }: { source: Source }) {
                         >
                           <Youtube className="h-2.5 w-2.5" /> video
                         </a>
+                      )}
+                      {web && web.url && (
+                        <a
+                          href={web.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`ported from ${web.url} — ${web.author} · ${web.license}${web.migratedFrom ? ` · auto-migrated ${web.migratedFrom} → v6` : ''}${web.repaired ? ' · exit-persistence repaired' : ''}`}
+                          className="flex shrink-0 items-center gap-0.5 text-[7.5px] font-bold uppercase tracking-wider text-sky-400/90 hover:text-sky-300"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Globe className="h-2.5 w-2.5" /> {web.license.split(' ')[0]?.toLowerCase()}
+                        </a>
+                      )}
+                      {web && !web.url && (
+                        <span
+                          className="shrink-0 text-[7.5px] font-bold uppercase tracking-wider text-sky-400/90"
+                          title={`${web.author} — ${web.license}`}
+                        >
+                          fresh v6
+                        </span>
+                      )}
+                      {web?.migratedFrom && (
+                        <span
+                          className="shrink-0 rounded bg-amber-950/60 px-1 py-px font-mono text-[7px] font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-500/25"
+                          title={`auto-migrated ${web.migratedFrom} → v6 on import`}
+                        >
+                          {web.migratedFrom}→v6
+                        </span>
+                      )}
+                      {web?.repaired && (
+                        <span
+                          className="shrink-0 rounded bg-emerald-950/60 px-1 py-px font-mono text-[7px] font-bold uppercase tracking-wider text-emerald-300 ring-1 ring-emerald-500/25"
+                          title="once-at-entry stops/targets captured + re-declared so they persist on the engine"
+                        >
+                          exit-fix
+                        </span>
                       )}
                       {s.user && (
                         <span className="shrink-0 text-[7.5px] font-bold uppercase tracking-wider text-amber-400/90">
@@ -394,7 +432,7 @@ function ScriptBrowser({ source }: { source: Source }) {
 
       <p className="mt-1.5 border-t border-zinc-800/60 pt-1.5 text-[8.5px] text-zinc-600">
         {isPine
-          ? `${BUILTIN_PINE_SCRIPTS.length} TradeIQ pine v6 ports (youtube-provenanced) · ${savedPine.length} saved by you · real pine on the pinewasm engine`
+          ? `${BUILTIN_PINE_SCRIPTS.length} pine v6 scripts — ${BUILTIN_PINE_SCRIPTS.filter((s) => s.source).length} TradeIQ ports (youtube-provenanced) + ${BUILTIN_PINE_SCRIPTS.filter((s) => s.web).length} verified web ports · ${savedPine.length} saved by you · real pine on the pinewasm engine`
           : `${BUILTIN_SCRIPTS.length} built-in VolScript templates · ${userScripts.length} saved by you · pine v5-style syntax`}
       </p>
     </div>

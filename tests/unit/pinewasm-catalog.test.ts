@@ -45,7 +45,9 @@ describe("TradeIQ catalog on PineWASM", () => {
     const names = new Set(BUILTIN_PINE_SCRIPTS.map((s) => s.name));
     expect(names.size).toBe(BUILTIN_PINE_SCRIPTS.length); // unique names
     for (const s of BUILTIN_PINE_SCRIPTS) {
-      expect(s.code).toMatch(/^\/\/@version=6\n/);
+      // v6 must be declared; web ports keep their upstream license comment
+      // lines above the version header (TradingView allows comments first)
+      expect(s.code).toMatch(/^(\s*(\/\/[^\n]*)?\n)*\/\/@version=6\n/);
       if (s.source) {
         expect(s.source.videoId).toMatch(/^[\w-]{11}$/);
         expect(s.source.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -63,9 +65,15 @@ describe("TradeIQ catalog on PineWASM", () => {
       expect(r.title.length).toBeGreaterThan(0);
 
       if (script.kind === "indicator") {
-        expect(r.plots.length + r.hlines.length).toBeGreaterThan(0);
-        const coverage = r.plots.some((p) => p.data.filter(Number.isFinite).length > 60);
-        expect(coverage).toBe(true);
+        const isWeb = Boolean(script.web);
+        expect(r.plots.length + r.hlines.length + r.shapes.length).toBeGreaterThan(0);
+        if (!isWeb) {
+          // curated TradeIQ ports must cover the window; web signal tools
+          // (entry/stop/target lines, arrows) plot conditionally by design —
+          // their real-bar verification lives in the harvest harness
+          const coverage = r.plots.some((p) => p.data.filter(Number.isFinite).length > 60);
+          expect(coverage).toBe(true);
+        }
       } else {
         expect(r.backtest).toBeTruthy();
         const bt = r.backtest!;
