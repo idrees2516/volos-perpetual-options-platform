@@ -14,6 +14,7 @@ import { SMART_MONEY_SCRIPTS } from "./scripts/smartmoney";
 import { SCALPING_SCRIPTS } from "./scripts/scalping";
 import { AI_SCRIPTS } from "./scripts/ai";
 import { STRATEGY_SCRIPTS } from "./scripts/strategies";
+import { MIXED_SCRIPTS } from "./scripts/mixed";
 import { WEB_STRATEGY_SCRIPTS, WEB_INDICATOR_SCRIPTS } from "./scripts/web";
 
 export type PineCategory = {
@@ -64,6 +65,7 @@ export const PINE_CATEGORIES: PineCategory[] = [
   { key: "tradeiq-ai", label: "TradeIQ · AI Indicators", description: "AI-branded indicators reviewed and rebuilt by TradeIQ" },
   { key: "web-strategies", label: "Web · Strategy Ports", description: "Verified Pine ports from public GitHub collections — auto-migrated v4/v5 → v6, exit-repaired, backtested on real bars" },
   { key: "web-indicators", label: "Web · Indicator Ports", description: "Signal indicators & tools from public collections — entry/stop/target lines, divergences, zones" },
+  { key: "mixed-advanced", label: "Advanced Mixed · Hybrid Systems", description: "Fresh hybrid systems deliberately mixing 2-4 strategy families — regime switches, squeeze+momentum, VWAP fades, liquidity sweeps, ensemble votes, ORB+ADX, ATR-regime engines, divergence+SAR, session confluence, and the Grand Confluence flagship" },
   { key: "core", label: "Pine Core", description: "Reference Pine v6 scripts exercising the engine" },
 ];
 
@@ -131,6 +133,7 @@ plot(slow, "SMA 30")
   ...SCALPING_SCRIPTS,
   ...AI_SCRIPTS,
   ...STRATEGY_SCRIPTS,
+  ...MIXED_SCRIPTS,
   ...WEB_STRATEGY_SCRIPTS,
   ...WEB_INDICATOR_SCRIPTS,
 ];

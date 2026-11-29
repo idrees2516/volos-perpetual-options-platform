@@ -432,7 +432,7 @@ function ScriptBrowser({ source }: { source: Source }) {
 
       <p className="mt-1.5 border-t border-zinc-800/60 pt-1.5 text-[8.5px] text-zinc-600">
         {isPine
-          ? `${BUILTIN_PINE_SCRIPTS.length} pine v6 scripts — ${BUILTIN_PINE_SCRIPTS.filter((s) => s.source).length} TradeIQ ports (youtube-provenanced) + ${BUILTIN_PINE_SCRIPTS.filter((s) => s.web).length} verified web ports · ${savedPine.length} saved by you · real pine on the pinewasm engine`
+          ? `${BUILTIN_PINE_SCRIPTS.length} pine v6 scripts — ${BUILTIN_PINE_SCRIPTS.filter((s) => s.source).length} TradeIQ ports (youtube-provenanced) + ${BUILTIN_PINE_SCRIPTS.filter((s) => s.web?.url).length} verified web ports + ${BUILTIN_PINE_SCRIPTS.filter((s) => s.web && !s.web.url).length} fresh hybrid systems · ${savedPine.length} saved by you · real pine on the pinewasm engine`
           : `${BUILTIN_SCRIPTS.length} built-in VolScript templates · ${userScripts.length} saved by you · pine v5-style syntax`}
       </p>
     </div>
