@@ -225,9 +225,14 @@ volSurge = volume > volMult * ta.sma(volume, 20)
 entry = impulse and trendUp and volSurge
 plot(ta.ema(close, emaLen), "Regime EMA", color=color.orange)
 barcolor(impulse ? color.new(color.lime, 0) : na, title="Impulse candles")
+var float impStop = na
+var float impTgt = na
 if entry and strategy.position_size == 0
     strategy.entry("impulse", strategy.long)
-    strategy.exit("imp exit", "impulse", stop=close - stopAtr * a, limit=close + tgtAtr * a)
+    impStop := close - stopAtr * a
+    impTgt := close + tgtAtr * a
+if strategy.position_size > 0
+    strategy.exit("imp exit", "impulse", stop=impStop, limit=impTgt)
 plotshape(entry, "Bot Entry", style=shape.labelup, location=location.belowbar, color=color.green, text="AI", textcolor=color.white, size=size.small)
 `,
   },
