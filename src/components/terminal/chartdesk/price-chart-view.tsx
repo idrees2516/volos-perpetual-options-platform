@@ -36,9 +36,10 @@ import { ChartCandlestick, Sparkles } from 'lucide-react';
 import { useScriptLab, rehydrateScriptLab, SCRIPTLAB_TFS } from '@/stores/scriptlab-store';
 import { useCopilot } from '@/stores/copilot-store';
 import { BUILTIN_SCRIPTS, defaultScript } from '@/lib/scriptlang/library';
+import { isPineScript } from '@/lib/scriptlang/unified';
 import { CHART_TFS, createVolosFeed } from './volos-feed';
 import { registerVolScript, slugifyScript } from './volscript-bridge';
-import { registerPineStudies, setPinePushTarget, slugifyPineScript, createPineRunner, registerPineScript } from './pine-bridge';
+import { registerPineStudies, setPinePushTarget, slugifyPineScript, createPineRunner, registerPineScript, type PineRunner } from './pine-bridge';
 import { useChartDesk, setChartDeskHandle, openScriptInEditor } from './chart-push';
 import { ScriptPanel, SplitDivider } from '@/components/terminal/scriptlab/script-panel';
 
@@ -71,6 +72,9 @@ export function PriceChartView() {
   } | null>(null);
   const appliedRef = useRef<{ id: string; instance: string } | null>(null);
   const lastSigRef = useRef<string | null>(null);
+  // one warm Pine runner for every editor-draft pine study swap (the wasm
+  // engine compiles off-thread in the worker — the runner caches results)
+  const pineRunnerRef = useRef<PineRunner | null>(null);
 
   const copilot = useCopilot();
 
@@ -106,29 +110,61 @@ export function PriceChartView() {
         registerVolScript(registerIndicator as never, `volscript:${slugifyScript(dTitle)}`, dTitle, defaultScript);
       }
       // the script in the editor right now (unsaved draft) registers FIRST and
-      // synchronously — the pending push too (both before any await)
+      // synchronously — the pending push too (both before any await). PINE
+      // drafts register through the pine bridge instead (real Pine v6 on the
+      // PineWASM engine): the descriptor exists at once, the probe finalizes
+      // its plots/inputs as the worker warms.
       const pending = useChartDesk.getState().pending;
       if (pending) {
         const title = pending.name || 'Script';
-        const id = `volscript:${slugifyScript(title)}`;
-        registerVolScript(registerIndicator as never, id, title, pending.code);
+        if (isPineScript(pending.code)) {
+          void registerPineScript(
+            registerIndicator as never,
+            `pine:${slugifyPineScript(title)}`,
+            title,
+            pending.code,
+            pineRunnerRef.current ?? createPineRunner(),
+          );
+        } else {
+          const id = `volscript:${slugifyScript(title)}`;
+          registerVolScript(registerIndicator as never, id, title, pending.code);
+        }
         store.pushScriptName(title);
       }
       const lab = useScriptLab.getState();
       if (lab.scriptCode) {
         const name = lab.scriptName || 'Editor script';
-        const id = `volscript:${slugifyScript(name)}`;
-        registerVolScript(registerIndicator as never, id, name, lab.scriptCode);
+        if (isPineScript(lab.scriptCode)) {
+          editorScript = { code: lab.scriptCode, name };
+          void registerPineScript(
+            registerIndicator as never,
+            `pine:${slugifyPineScript(name)}`,
+            name,
+            lab.scriptCode,
+            pineRunnerRef.current ?? createPineRunner(),
+          );
+        } else {
+          const id = `volscript:${slugifyScript(name)}`;
+          registerVolScript(registerIndicator as never, id, name, lab.scriptCode);
+        }
         store.pushScriptName(name);
-        editorScript = { code: lab.scriptCode, name };
       }
       try {
         const res = await fetch('/api/scriptlab/scripts');
         const j = (await res.json()) as { success?: boolean; data?: { scripts?: Array<{ id: string; name: string; code: string }> } };
         const scriptsList = j?.data?.scripts ?? [];
         for (const s of scriptsList.slice(0, 60)) {
-          const id = `volscript:${slugifyScript(s.name)}`;
-          registerVolScript(registerIndicator as never, id, s.name, s.code);
+          if (isPineScript(s.code)) {
+            void registerPineScript(
+              registerIndicator as never,
+              `pine:${slugifyPineScript(s.name)}`,
+              s.name,
+              s.code,
+              pineRunnerRef.current ?? createPineRunner(),
+            );
+          } else {
+            registerVolScript(registerIndicator as never, `volscript:${slugifyScript(s.name)}`, s.name, s.code);
+          }
           store.pushScriptName(s.name);
         }
       } catch {
@@ -236,6 +272,15 @@ export function PriceChartView() {
           addScriptToChart: (code, name) => {
             try {
               const title = name ?? code.match(/(?:indicator|strategy)\("([^"]+)"\)/)?.[1] ?? 'Script';
+              if (isPineScript(code)) {
+                // pine: the descriptor registers at once, the probe finalizes
+                // plots/inputs as the worker warms
+                const id = `pine:${slugifyPineScript(title)}`;
+                void registerPineScript(core.registerIndicator as never, id, title, code, pineRunnerRef.current ?? createPineRunner());
+                store.pushScriptName(title);
+                w.chart.addIndicator(id);
+                return id;
+              }
               const id = `volscript:${slugifyScript(title)}`;
               registerVolScript(core.registerIndicator as never, id, title, code);
               store.pushScriptName(title);
@@ -278,7 +323,9 @@ export function PriceChartView() {
         if (pending) {
           try {
             const title = pending.name || pending.code.match(/(?:indicator|strategy)\("([^"]+)"\)/)?.[1] || 'Script';
-            const id = `volscript:${slugifyScript(title)}`;
+            const id = isPineScript(pending.code)
+              ? `pine:${slugifyPineScript(title)}`
+              : `volscript:${slugifyScript(title)}`;
             const api = w.chart.addIndicator(id);
             appliedRef.current = { id, instance: api.id };
           } catch {
@@ -331,17 +378,19 @@ export function PriceChartView() {
   // as a study on the chart above. Code/name/input changes re-register the
   // descriptor and swap the live instance in place; dataset-only reruns (same
   // script) leave the chart study alone — it follows the chart's own bars.
+  // Pine drafts (the TradeIQ catalog, AI translations, anything //@version)
+  // register through the pine bridge on the PineWASM engine.
   useEffect(() => {
     if (!ready || !registerFnRef.current || !chartApiRef.current) return;
     if (!result?.ok || !scriptCode) return;
     const title = scriptName || result.title || 'Script';
-    const id = `volscript:${slugifyScript(title)}`;
+    const pine = isPineScript(scriptCode);
+    const id = pine ? `pine:${slugifyPineScript(title)}` : `volscript:${slugifyScript(title)}`;
     const sig = `${id}|${scriptCode}|${JSON.stringify(inputs)}`;
     if (sig === lastSigRef.current) return;
     lastSigRef.current = sig;
-    try {
-      registerVolScript(registerFnRef.current as never, id, title, scriptCode);
-      const chart = chartApiRef.current;
+    const chart = chartApiRef.current;
+    const swapIn = (api: { id: string }) => {
       // swap the live instance so the new calc closure takes effect
       if (appliedRef.current && appliedRef.current.id === id) {
         try {
@@ -350,11 +399,37 @@ export function PriceChartView() {
           /* already gone */
         }
       }
-      const api = chart.addIndicator(id, inputs as Record<string, unknown>);
       appliedRef.current = { id, instance: api.id };
       store.pushScriptName(title);
-    } catch {
-      /* compile error — the editor's status strip shows it */
+    };
+    if (pine) {
+      // async register (the probe warms the worker cache); a stale sig lands
+      // after a newer edit — only the newest sig may add its instance
+      void registerPineScript(
+        registerFnRef.current as never,
+        id,
+        title,
+        scriptCode,
+        (pineRunnerRef.current ??= createPineRunner()),
+      )
+        .then(() => {
+          if (lastSigRef.current !== sig) return;
+          try {
+            swapIn(chart.addIndicator(id, inputs as Record<string, unknown>));
+          } catch {
+            /* compile error — the editor's status strip shows it */
+          }
+        })
+        .catch(() => {
+          /* compile error — the editor's status strip shows it */
+        });
+    } else {
+      try {
+        registerVolScript(registerFnRef.current as never, id, title, scriptCode);
+        swapIn(chart.addIndicator(id, inputs as Record<string, unknown>));
+      } catch {
+        /* compile error — the editor's status strip shows it */
+      }
     }
   }, [result, ready, scriptName, scriptCode, inputs]);
 

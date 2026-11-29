@@ -18,7 +18,8 @@
 
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { runScript } from '@/lib/scriptlang/internal';
+import { runUnified, engineOf } from '@/lib/scriptlang/unified';
+import { sweepVariants, rankVariants, DEFAULT_SWEEP, combosOf, type SweepConfig, type SweepAxis, type VariantRun } from '@/lib/scriptlang/variants';
 import { defaultScript, SCRIPT_CATEGORIES } from '@/lib/scriptlang/library';
 import type { RunResult, ScriptBar } from '@/lib/scriptlang/types';
 import type { LoopJobPublic, LoopCriteria } from '@/lib/ai/backtest-loop';
@@ -27,7 +28,7 @@ import type { McMethod } from '@/lib/scriptlang/montecarlo';
 import type { StudyStats } from '@/lib/scriptlang/study';
 
 /** The tabs of the panel that lives directly below the chart. */
-export type BottomTab = 'editor' | 'backtest' | 'performance' | 'simulation' | 'loop' | 'library' | 'options' | 'data' | 'ai';
+export type BottomTab = 'editor' | 'backtest' | 'performance' | 'simulation' | 'loop' | 'variants' | 'library' | 'options' | 'data' | 'ai';
 
 export interface UserScript {
   id: string;
@@ -81,6 +82,12 @@ export const REPLAY_SPEEDS: { label: string; ms: number }[] = [
 /** the live playback timer — module-level so it survives store re-creation */
 let replayTimer: ReturnType<typeof setInterval> | null = null;
 
+/** rerun debounce + stale-run guard — module-level so they survive store re-creation */
+let rerunTimer: ReturnType<typeof setTimeout> | null = null;
+let rerunToken = 0;
+/** abort flag for the running variant sweep */
+let variantAbort: { aborted: boolean } = { aborted: false };
+
 /** slice bars to the replay cursor (identity when replay is off) */
 function replaySlice(bars: ScriptBar[] | null, active: boolean, idx: number): ScriptBar[] | null {
   if (!bars || !active) return bars;
@@ -109,6 +116,8 @@ interface ScriptLabState {
   inputs: Record<string, number | boolean | string>;
   result: RunResult | null;
   running: boolean;
+  /** which engine the current draft runs on (pine = real Pine v6) */
+  scriptEngine: 'pine' | 'volscript';
 
   // unified layout — chart on top, one panel below it
   bottomTab: BottomTab;
@@ -153,6 +162,15 @@ interface ScriptLabState {
   simSeed: number;
   simRuinDdPct: number;
 
+  // variant sweep (the Variants tab — deterministic optimization; criteria +
+  // trainPct are SHARED with the AI loop so one set of optimization settings
+  // drives both the autonomous and the manual sweeps)
+  variantCfg: SweepConfig;
+  variantRuns: VariantRun[];
+  variantRunning: boolean;
+  variantProgress: { done: number; total: number } | null;
+  variantBestId: string | null;
+
   // user scripts
   userScripts: UserScript[];
 
@@ -194,6 +212,13 @@ interface ScriptLabState {
 
   // simulation
   setSimConfig: (patch: { method?: McMethod; runs?: number; seed?: number; ruinDdPct?: number }) => void;
+
+  // variant sweep
+  setVariantCfg: (patch: { a?: Partial<SweepAxis>; b?: Partial<SweepAxis> }) => void;
+  runVariantSweep: () => Promise<void>;
+  abortVariantSweep: () => void;
+  /** apply a variant's inputs to the editor + chart and jump to the backtest */
+  applyVariant: (id: string) => void;
   /** the one AI desk action — shared by the AI panel and the editor's fix button */
   aiSend: (mode: 'generate' | 'explain' | 'improve' | 'translate' | 'fix', text?: string, useCurrentCode?: boolean) => Promise<void>;
   /**
@@ -236,6 +261,7 @@ export const useScriptLab = create<ScriptLabState>()(
       inputs: {},
       result: null,
       running: false,
+      scriptEngine: 'volscript',
 
       bottomTab: 'editor',
       aiOpen: true,
@@ -264,6 +290,12 @@ export const useScriptLab = create<ScriptLabState>()(
       simRuns: 1000,
       simSeed: 7,
       simRuinDdPct: 30,
+
+      variantCfg: { ...DEFAULT_SWEEP, a: { ...DEFAULT_SWEEP.a }, b: { ...DEFAULT_SWEEP.b } },
+      variantRuns: [],
+      variantRunning: false,
+      variantProgress: null,
+      variantBestId: null,
 
       userScripts: [],
 
@@ -304,34 +336,52 @@ export const useScriptLab = create<ScriptLabState>()(
         if (!visible || visible.length === 0) return;
         const code = opts?.code ?? scriptCode;
         const mergedInputs = { ...inputs, ...(opts?.inputs ?? {}) };
-        set({ running: true });
-        const result = runScript(code, visible, { inputs: mergedInputs });
-        const patch: Partial<ScriptLabState> = { result, running: false, inputs: mergedInputs };
-        // a script that just arrived from the library / AI desk / template:
-        // reveal the backtest results below the chart straight away
-        if (get().autoShowBacktest) {
-          patch.autoShowBacktest = false;
-          if (result.ok && result.kind === 'strategy' && !replayActive) patch.bottomTab = 'backtest';
-        }
-        set(patch);
-        // replaying a strategy re-runs every bar — the runs ledger records the
-        // full-window run only (the non-replay rerun), never the replay steps
-        if (result.ok && result.kind === 'strategy' && !replayActive) {
-          // append-only track record — fire and forget, never blocks the UI
-          const { symbol, tf } = get();
-          void fetch('/api/scriptlab/runs', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              scriptName: get().scriptName,
-              symbol,
-              tf,
-              bars: visible.length,
-              metrics: result.backtest?.stats,
-              code,
-            }),
-          }).catch(() => undefined);
-        }
+        set({ running: true, scriptEngine: engineOf(code) });
+        const token = ++rerunToken;
+        // a beat of debounce keeps the worker queue short while typing; pine
+        // compiles off-thread, volscript resolves on the next microtask
+        if (rerunTimer) clearTimeout(rerunTimer);
+        rerunTimer = setTimeout(() => {
+          void runUnified(code, visible, { inputs: mergedInputs })
+            .then((result) => {
+              if (token !== rerunToken) return; // a newer run superseded this one
+              const patch: Partial<ScriptLabState> = {
+                result,
+                running: false,
+                inputs: mergedInputs,
+                scriptEngine: engineOf(code),
+              };
+              // a script that just arrived from the library / AI desk / template:
+              // reveal the backtest results below the chart straight away
+              if (get().autoShowBacktest) {
+                patch.autoShowBacktest = false;
+                if (result.ok && result.kind === 'strategy' && !replayActive) patch.bottomTab = 'backtest';
+              }
+              set(patch);
+              // replaying a strategy re-runs every bar — the runs ledger records the
+              // full-window run only (the non-replay rerun), never the replay steps
+              if (result.ok && result.kind === 'strategy' && !replayActive) {
+                // append-only track record — fire and forget, never blocks the UI
+                const { symbol, tf } = get();
+                void fetch('/api/scriptlab/runs', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    scriptName: get().scriptName,
+                    symbol,
+                    tf,
+                    bars: visible.length,
+                    metrics: result.backtest?.stats,
+                    code,
+                  }),
+                }).catch(() => undefined);
+              }
+            })
+            .catch(() => {
+              if (token !== rerunToken) return;
+              set({ running: false });
+            });
+        }, 90);
       },
 
       setCode: (code) => set({ scriptCode: code, scriptDirty: true }),
@@ -628,6 +678,67 @@ export const useScriptLab = create<ScriptLabState>()(
         });
       },
 
+      // ── variant sweep (the Variants tab) ────────────────────────────────
+      setVariantCfg: (patch) => {
+        set((s) => ({
+          variantCfg: {
+            a: { ...s.variantCfg.a, ...(patch.a ?? {}) },
+            b: { ...s.variantCfg.b, ...(patch.b ?? {}) },
+          },
+        }));
+      },
+
+      runVariantSweep: async () => {
+        const { scriptCode, bars, inputs, variantCfg, loopCriteria, loopTrainPct, replayActive } = get();
+        if (!bars || bars.length < 60 || replayActive) return;
+        const combos = combosOf(variantCfg);
+        if (!combos.length) return;
+        variantAbort = { aborted: false };
+        set({
+          variantRunning: true,
+          variantProgress: { done: 0, total: combos.length },
+          variantRuns: [],
+          variantBestId: null,
+        });
+        try {
+          const runs = await sweepVariants({
+            code: scriptCode,
+            bars,
+            baseInputs: inputs,
+            cfg: variantCfg,
+            criteria: loopCriteria,
+            trainPct: loopTrainPct,
+            signal: variantAbort,
+            onProgress: (done, total) => {
+              // throttle store writes — the table reads them live
+              if (done % 2 === 0 || done === total) set({ variantProgress: { done, total } });
+            },
+          });
+          const ranked = rankVariants(runs);
+          set({
+            variantRuns: ranked,
+            variantRunning: false,
+            variantProgress: null,
+            variantBestId: ranked.find((r) => r.ok && r.heldUp)?.id ?? ranked[0]?.id ?? null,
+          });
+        } catch {
+          set({ variantRunning: false, variantProgress: null });
+        }
+      },
+
+      abortVariantSweep: () => {
+        variantAbort.aborted = true;
+      },
+
+      applyVariant: (id) => {
+        const { variantRuns } = get();
+        const hit = variantRuns.find((r) => r.id === id);
+        if (!hit || !hit.ok) return;
+        set({ variantBestId: id, inputs: { ...get().inputs, ...hit.inputs } });
+        get().rerun({ inputs: { ...hit.inputs } });
+        set({ bottomTab: 'backtest' });
+      },
+
       aiSend: async (mode, text, useCurrentCode = false) => {
         // translate + fix run through the VERIFIED resolver: every AI attempt
         // is compiled server-side on the live dataset, errors looped back —
@@ -808,6 +919,7 @@ export const useScriptLab = create<ScriptLabState>()(
         simMethod: s.simMethod,
         simRuns: s.simRuns,
         simRuinDdPct: s.simRuinDdPct,
+        variantCfg: s.variantCfg,
       }),
     },
   ),
