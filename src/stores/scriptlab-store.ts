@@ -25,9 +25,12 @@ import type { LoopJobPublic, LoopCriteria } from '@/lib/ai/backtest-loop';
 import { DEFAULT_LOOP_CRITERIA } from '@/lib/scriptlang/walkforward';
 import type { McMethod } from '@/lib/scriptlang/montecarlo';
 import type { StudyStats } from '@/lib/scriptlang/study';
+import { isPineScript } from '@/lib/pinewasm/detect';
+import { suggestAxis } from '@/lib/pinewasm/sweep-core';
+import type { SweepAxis } from '@/lib/pinewasm/sweep-core';
 
 /** The tabs of the panel that lives directly below the chart. */
-export type BottomTab = 'editor' | 'backtest' | 'performance' | 'simulation' | 'loop' | 'library' | 'options' | 'data' | 'ai';
+export type BottomTab = 'editor' | 'backtest' | 'performance' | 'simulation' | 'loop' | 'settings' | 'library' | 'options' | 'data' | 'ai';
 
 export interface UserScript {
   id: string;
@@ -49,6 +52,44 @@ export interface StudyCardData {
   tf: string;
   bars: number;
   stats: StudyStats;
+}
+
+/** Settings Lab — one ranked combination row (lean API mirror) */
+export interface SweepWindowStats {
+  netProfitPct: number;
+  trades: number;
+  winRate: number;
+  profitFactor: number;
+  maxDrawdownPct: number;
+}
+
+export interface SweepRunRow {
+  id: string;
+  inputs: Record<string, number>;
+  ok: boolean;
+  score: number;
+  inStats: SweepWindowStats | null;
+  outStats: SweepWindowStats | null;
+  heldUp: boolean;
+  overfit: boolean;
+  weak: boolean;
+  full: { netProfitPct: number; trades: number; winRate: number; profitFactor: number; maxDrawdownPct: number } | null;
+  verdict: 'heldUp' | 'curveFit' | 'weak' | 'missed' | 'noTrades' | 'error';
+  error?: string;
+}
+
+export interface SweepResponse {
+  strategy: string;
+  strategyName: string;
+  symbol: string;
+  tf: string;
+  source: string;
+  bars: number;
+  trainPct: number;
+  total: number;
+  capped: boolean;
+  baseline: SweepRunRow | null;
+  runs: SweepRunRow[];
 }
 
 export interface ChatMessage {
@@ -81,6 +122,9 @@ export const REPLAY_SPEEDS: { label: string; ms: number }[] = [
 /** the live playback timer — module-level so it survives store re-creation */
 let replayTimer: ReturnType<typeof setInterval> | null = null;
 
+/** monotonic rerun sequence — out-of-order pine responses are dropped */
+let rerunSeq = 0;
+
 /** slice bars to the replay cursor (identity when replay is off) */
 function replaySlice(bars: ScriptBar[] | null, active: boolean, idx: number): ScriptBar[] | null {
   if (!bars || !active) return bars;
@@ -109,6 +153,16 @@ interface ScriptLabState {
   inputs: Record<string, number | boolean | string>;
   result: RunResult | null;
   running: boolean;
+  /** which engine produced `result` — 'pine' (PineWASM, server) or 'volscript' (in-page) */
+  engine: 'pine' | 'volscript';
+
+  // Settings Lab (same strategy · different settings — the pine settings sweep)
+  sweepAxes: SweepAxis[];
+  sweepRunning: boolean;
+  sweepError: string | null;
+  sweepResult: SweepResponse | null;
+  /** the code the current sweepResult belongs to (Apply disabled when stale) */
+  sweepCode: string | null;
 
   // unified layout — chart on top, one panel below it
   bottomTab: BottomTab;
@@ -171,6 +225,15 @@ interface ScriptLabState {
   setChartSplitPct: (pct: number) => void;
   resetChartSplit: () => void;
   toggleBottomCollapsed: () => void;
+
+  // Settings Lab
+  /** set axis at index, or clear it with null */
+  setSweepAxis: (index: number, axis: SweepAxis | null) => void;
+  /** prefill suggested ladders from the applied script's numeric inputs */
+  autoSweepAxes: () => void;
+  runSweep: () => Promise<void>;
+  /** apply one swept combination to the chart + editor inputs */
+  applySweepInputs: (combo: Record<string, number>) => void;
 
   // bar replay (EXPERIMENTAL)
   enterReplay: (idx?: number) => void;
@@ -236,6 +299,13 @@ export const useScriptLab = create<ScriptLabState>()(
       inputs: {},
       result: null,
       running: false,
+      engine: 'volscript',
+
+      sweepAxes: [],
+      sweepRunning: false,
+      sweepError: null,
+      sweepResult: null,
+      sweepCode: null,
 
       bottomTab: 'editor',
       aiOpen: true,
@@ -304,34 +374,72 @@ export const useScriptLab = create<ScriptLabState>()(
         if (!visible || visible.length === 0) return;
         const code = opts?.code ?? scriptCode;
         const mergedInputs = { ...inputs, ...(opts?.inputs ?? {}) };
+        const seq = ++rerunSeq;
+        const stale = () => seq !== rerunSeq;
+        const finish = (result: RunResult) => {
+          if (stale()) return; // a newer rerun already landed
+          const patch: Partial<ScriptLabState> = { result, running: false, inputs: mergedInputs };
+          // a script that just arrived from the library / AI desk / template:
+          // reveal the backtest results below the chart straight away
+          if (get().autoShowBacktest) {
+            patch.autoShowBacktest = false;
+            if (result.ok && result.kind === 'strategy' && !replayActive) patch.bottomTab = 'backtest';
+          }
+          set(patch);
+          // replaying a strategy re-runs every bar — the runs ledger records the
+          // full-window run only (the non-replay rerun), never the replay steps
+          if (result.ok && result.kind === 'strategy' && !replayActive) {
+            // append-only track record — fire and forget, never blocks the UI
+            const { symbol, tf } = get();
+            void fetch('/api/scriptlab/runs', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                scriptName: get().scriptName,
+                symbol,
+                tf,
+                bars: visible.length,
+                metrics: result.backtest?.stats,
+                code,
+              }),
+            }).catch(() => undefined);
+          }
+        };
         set({ running: true });
-        const result = runScript(code, visible, { inputs: mergedInputs });
-        const patch: Partial<ScriptLabState> = { result, running: false, inputs: mergedInputs };
-        // a script that just arrived from the library / AI desk / template:
-        // reveal the backtest results below the chart straight away
-        if (get().autoShowBacktest) {
-          patch.autoShowBacktest = false;
-          if (result.ok && result.kind === 'strategy' && !replayActive) patch.bottomTab = 'backtest';
-        }
-        set(patch);
-        // replaying a strategy re-runs every bar — the runs ledger records the
-        // full-window run only (the non-replay rerun), never the replay steps
-        if (result.ok && result.kind === 'strategy' && !replayActive) {
-          // append-only track record — fire and forget, never blocks the UI
+        if (isPineScript(code)) {
+          // Pine v3-v6 → the PineWASM engine (server-side compile + run on
+          // these exact bars, replay-aware). Same RunResult shape downstream.
+          set({ engine: 'pine' });
           const { symbol, tf } = get();
-          void fetch('/api/scriptlab/runs', {
+          fetch('/api/pinewasm/run', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              scriptName: get().scriptName,
-              symbol,
-              tf,
-              bars: visible.length,
-              metrics: result.backtest?.stats,
-              code,
-            }),
-          }).catch(() => undefined);
+            body: JSON.stringify({ code, inputs: mergedInputs, symbol, tf, bars: visible }),
+          })
+            .then((r) => r.json())
+            .then((json) => {
+              if (!json?.success || !json?.data?.result) {
+                throw new Error(json?.error?.message ?? 'pine run failed');
+              }
+              finish(json.data.result as RunResult);
+            })
+            .catch((e) => {
+              finish({
+                ok: false,
+                error: { line: 0, col: 0, message: e instanceof Error ? e.message : String(e), stage: 'runtime' as const },
+                kind: 'indicator' as const,
+                title: 'Pine Script',
+                overlay: true,
+                plots: [], shapes: [], hlines: [], fills: [],
+                background: null, barColors: null,
+                inputs: [], logs: [],
+                runtimeMs: 0, bars: visible.length,
+              } as RunResult);
+            });
+          return;
         }
+        set({ engine: 'volscript' });
+        finish(runScript(code, visible, { inputs: mergedInputs }));
       },
 
       setCode: (code) => set({ scriptCode: code, scriptDirty: true }),
@@ -357,6 +465,10 @@ export const useScriptLab = create<ScriptLabState>()(
           scriptDirty: false,
           inputs: {},
           result: null,
+          sweepAxes: [],
+          sweepResult: null,
+          sweepError: null,
+          sweepCode: null,
           autoShowBacktest: true,
         }),
 
@@ -382,6 +494,79 @@ export const useScriptLab = create<ScriptLabState>()(
       setChartSplitPct: (pct) => set({ chartSplitPct: Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, pct)) }),
       resetChartSplit: () => set({ chartSplitPct: DEFAULT_CHART_SPLIT }),
       toggleBottomCollapsed: () => set({ bottomCollapsed: !get().bottomCollapsed }),
+
+      // ── Settings Lab ─────────────────────────────────────────────────
+      setSweepAxis: (index, axis) => {
+        const axes = [...get().sweepAxes];
+        if (axis === null) {
+          if (index < axes.length) axes.splice(index, 1);
+        } else {
+          axes[index] = axis;
+        }
+        set({ sweepAxes: axes.slice(0, 3) });
+      },
+
+      autoSweepAxes: () => {
+        const { result, sweepAxes } = get();
+        if (sweepAxes.length > 0) return; // never clobber user edits
+        if (!result?.ok) return;
+        const numeric = result.inputs.filter((i) => i.type === 'int' || i.type === 'float');
+        const axes = numeric.slice(0, 2).map((inp) =>
+          suggestAxis({
+            key: inp.key,
+            title: inp.title,
+            def: typeof inp.def === 'number' ? inp.def : Number(inp.def) || 10,
+            minval: inp.minval,
+            maxval: inp.maxval,
+            isInt: inp.type === 'int',
+          }),
+        );
+        set({ sweepAxes: axes });
+      },
+
+      runSweep: async () => {
+        const { scriptCode, inputs, bars, symbol, tf, sweepAxes, replayActive } = get();
+        if (!bars || !sweepAxes.length) return;
+        if (!isPineScript(scriptCode)) {
+          set({ sweepError: 'Settings Lab sweeps Pine v3-v6 strategies — load one from Library → Pine, or paste //@version=4-6 code in the editor.' });
+          return;
+        }
+        if (replayActive) {
+          set({ sweepError: 'Exit bar replay first — a settings sweep needs the full dataset.' });
+          return;
+        }
+        set({ sweepRunning: true, sweepError: null });
+        try {
+          const res = await fetch('/api/pinewasm/sweep', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              code: scriptCode,
+              baseInputs: inputs,
+              axes: sweepAxes,
+              symbol,
+              tf,
+              bars,
+              trainPct: 0.7,
+            }),
+          });
+          const json = (await res.json()) as {
+            success?: boolean;
+            data?: SweepResponse;
+            error?: { message?: string };
+          };
+          if (!json?.success || !json?.data) throw new Error(json?.error?.message ?? 'sweep failed');
+          set({ sweepResult: json.data, sweepCode: scriptCode, sweepRunning: false });
+        } catch (e) {
+          set({ sweepError: e instanceof Error ? e.message : String(e), sweepRunning: false, sweepResult: null, sweepCode: null });
+        }
+      },
+
+      applySweepInputs: (combo) => {
+        const merged = { ...get().inputs, ...combo };
+        set({ inputs: merged });
+        get().rerun({ inputs: merged });
+      },
 
       // ── bar replay (EXPERIMENTAL) ───────────────────────────────────────
       enterReplay: (idx) => {

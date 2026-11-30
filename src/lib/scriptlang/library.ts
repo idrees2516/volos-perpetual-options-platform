@@ -37,6 +37,7 @@ export const SCRIPT_CATEGORIES: ScriptCategory[] = [
   { key: 'meta', label: 'Meta', description: 'bar anatomy, gaps, data quality' },
   { key: 'validation', label: 'Validation', description: 'signal stability, anomaly guards' },
   { key: 'options', label: 'Options', description: 'Strategy Lab structures compiled into VolScript — the options bridge' },
+  { key: 'pine_v6', label: 'Pine v6 (PineWASM)', description: '20 engine-tested Pine Script v6 strategies — real Pine on the WASM engine, settings sweepable in the Settings Lab' },
 ];
 
 export const BUILTIN_SCRIPTS: LibraryScript[] = [

@@ -36,6 +36,7 @@ export function EditorPanel() {
     scriptCategory,
     result,
     running,
+    engine,
     inputs,
     setCode,
     setDraftMeta,
@@ -113,6 +114,16 @@ export function EditorPanel() {
             }`}
           >
             {kindBadge}
+          </span>
+          <span
+            className={`rounded px-1.5 py-0.5 text-[8px] font-bold uppercase tracking-wider ${
+              engine === 'pine'
+                ? 'bg-emerald-950/60 text-emerald-300 ring-1 ring-emerald-500/30'
+                : 'bg-zinc-900 text-zinc-400 ring-1 ring-zinc-700'
+            }`}
+            title={engine === 'pine' ? 'Real Pine Script on the PineWASM engine (server-side WASM compile + run)' : 'The in-page VolScript interpreter (pine-v5-style)'}
+          >
+            {engine === 'pine' ? 'pine · wasm' : 'volscript'}
           </span>
           <Button
             variant="outline"

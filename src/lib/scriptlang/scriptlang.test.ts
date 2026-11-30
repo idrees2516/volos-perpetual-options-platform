@@ -311,6 +311,10 @@ describe('library conformance', () => {
 
   it('every category has scripts', () => {
     for (const c of SCRIPT_CATEGORIES) {
+      // pine_v6 is populated by the PineWASM catalog (src/lib/pinewasm/catalog.ts,
+      // 20 engine-tested strategies via /api/pinewasm/catalog) — not by VolScript
+      // builtins; its own suite covers it (src/lib/pinewasm/pinewasm.test.ts).
+      if (c.key === 'pine_v6') continue;
       const count = BUILTIN_SCRIPTS.filter((s) => s.category === c.key).length;
       expect(count, `category ${c.label}`).toBeGreaterThanOrEqual(2);
     }
