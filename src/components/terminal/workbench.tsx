@@ -23,14 +23,13 @@
 import React, { useEffect } from 'react';
 import {
   Activity, Brain, CircleDot, LineChart, ChartLine, Layers, FlaskConical, Atom, Flame, Sigma,
-  BarChart3, Dna, ChevronsLeft, ChevronsRight, ChevronRight, Braces, TreePine,
+  BarChart3, Dna, ChevronsLeft, ChevronsRight, ChevronRight, Braces,
   TrendingUp, TrendingDown, Radio, ChartCandlestick,
 } from 'lucide-react';
 import type { ViewId } from './topbar';
 import type { UnderlyingId } from '@/lib/types';
 import { ASSET_META } from '@/lib/types';
 import { useMarket } from '@/hooks/use-market';
-import { useSmoothAssets } from '@/lib/smooth-spot';
 import { useStrategy } from '@/stores/strategy-store';
 import { fmtNum, fmtPctSigned } from '@/lib/format';
 
@@ -59,7 +58,6 @@ const ANALYTICS_ITEMS: RailItem[] = [
   { id: 'forecast', label: 'Forecast', icon: <Sigma className="h-4 w-4" />, hint: 'conformal prediction on flow bars · calibrated intervals · cross-validated coverage · expected move' },
   { id: 'quant', label: 'Quant Lab', icon: <Atom className="h-4 w-4" />, hint: 'native realtime engine · GEX levels · IV/PDF/greeks · live SSE tape · perps · ETF/COT/SEC · /api/quant' },
   { id: 'scriptlab', label: 'Script Lab', icon: <Braces className="h-4 w-4" />, hint: 'pine-style script applied to the chart · editor + backtest + performance in one panel below it · ai writes any indicator' },
-  { id: 'pinelab', label: 'Pine Lab', icon: <TreePine className="h-4 w-4" />, hint: 'real pine script v6 · pinewasm engine (rust → wasm) in-browser · tradeiq library · backtests with the broker emulator' },
   { id: 'chain', label: 'Option Chain', icon: <CircleDot className="h-4 w-4" />, hint: 'live chains with per-strike BUY / SELL' },
   { id: 'trade', label: 'Trading', icon: <LineChart className="h-4 w-4" />, hint: 'engine CLOB · L2 book · $1M demo equity' },
 ];
@@ -73,7 +71,6 @@ export const SIDE_OF_VIEW: Record<ViewId, SideId> = {
   forecast: 'analytics',
   quant: 'analytics',
   scriptlab: 'analytics',
-  pinelab: 'analytics',
   chain: 'analytics',
   trade: 'analytics',
   strategies: 'lab',
@@ -90,7 +87,6 @@ const VIEW_LABEL: Record<ViewId, string> = {
   studio: 'Studio',
   models: 'Mental Models',
   scriptlab: 'Script Lab',
-  pinelab: 'Pine Lab',
   gamma: 'Gamma & Flow',
   orderflow: 'Order Flow',
   forecast: 'Forecast',
@@ -133,7 +129,7 @@ export function Workbench({ view, onView, collapsed, onToggleCollapsed, children
           script panel (backtesting + pinescript) */}
       <section className="flex min-w-0 flex-1 flex-col">
         {view !== 'chartdesk' && <BreadcrumbHeader view={view} />}
-        {view === 'scriptlab' || view === 'chartdesk' || view === 'studio' || view === 'pinelab' ? (
+        {view === 'scriptlab' || view === 'chartdesk' || view === 'studio' ? (
           <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -268,10 +264,7 @@ function RailButton({ item, side, view, onView, collapsed }: RailButtonProps) {
 
 /** Analytics rail footer — live market pulse from real exchange prices. */
 function AnalyticsPulse({ collapsed }: { collapsed: boolean }) {
-  const { market, live } = useMarket();
-  // Smoothed spot via the external ticker store — this tiny footer (and only
-  // it) re-renders at 30fps; the workspace tree reads the 5s REAL frames.
-  const smooth = useSmoothAssets();
+  const { market, smooth, live } = useMarket();
   const ok = live?.ok;
 
   return (

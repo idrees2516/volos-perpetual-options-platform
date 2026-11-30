@@ -13,7 +13,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Gauge, TrendingUp, TrendingDown, Sparkles } from 'lucide-react';
 import { useScriptLab } from '@/stores/scriptlab-store';
 import type { BacktestResult, ScriptBar } from '@/lib/scriptlang/types';
-import { proMetrics } from '@/lib/scriptlang/prometrics';
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
 
 function fmtMoney(v: number): string {
@@ -302,27 +301,11 @@ function plotStats(data: number[]): { last: number; mean: number; stdev: number;
 
 // ── the panel ────────────────────────────────────────────────────────────────
 
-export function PerformancePanel({
-  resultOverride,
-  barsOverride,
-  symbolOverride,
-  tfOverride,
-}: {
-  resultOverride?: import('@/lib/scriptlang/types').RunResult | null;
-  barsOverride?: import('@/lib/scriptlang/types').ScriptBar[] | null;
-  symbolOverride?: string;
-  tfOverride?: string;
-} = {}) {
-  const sl = useScriptLab();
-  const result = resultOverride !== undefined ? resultOverride : sl.result;
-  const bars = barsOverride !== undefined ? barsOverride : sl.bars;
-  const symbol = symbolOverride ?? sl.symbol;
-  const tf = tfOverride ?? sl.tf;
+export function PerformancePanel() {
+  const { result, bars, symbol, tf } = useScriptLab();
 
   const bt = result?.ok && result.kind === 'strategy' ? result.backtest : null;
   const derived = useMemo(() => (bt ? deriveStats(bt, bars) : null), [bt, bars]);
-  // the professional desk layer — annualized, capital-efficiency metrics
-  const pro = useMemo(() => (bt && bars && bars.length > 1 ? proMetrics(bt, bars) : null), [bt, bars]);
 
   if (!result || !result.ok) {
     return (
@@ -444,14 +427,10 @@ export function PerformancePanel({
         {metric('dd amount', `-${fmtMoney(derived.maxDDAmount)}`, 'down')}
         {metric('sharpe', s.sharpe.toFixed(2))}
         {metric('sortino (bar)', derived.sortino.toFixed(2))}
-        {metric('sortino (ann.)', pro ? pro.sortino.toFixed(2) : '—')}
-        {metric('cagr', pro ? pct(pro.cagrPct) : '—', (pro?.cagrPct ?? 0) >= 0 ? 'up' : 'down')}
-        {metric('calmar', pro ? pro.calmar.toFixed(2) : '—')}
         {metric('recovery', derived.recovery.toFixed(2))}
         {metric('payoff (w/l)', derived.payoff.toFixed(2))}
         {metric('avg win / loss', `${fmtMoney(derived.avgWin)} / -${fmtMoney(derived.avgLoss)}`)}
         {metric('streaks w/l', `${derived.maxWinStreak} / ${derived.maxLossStreak}`)}
-        {metric('window', pro ? `${pro.spanDays.toFixed(1)}d` : '—')}
       </div>
 
       {/* charts row: equity+drawdown · P&L distribution */}

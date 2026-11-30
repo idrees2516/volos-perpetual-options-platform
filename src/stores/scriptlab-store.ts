@@ -18,41 +18,16 @@
 
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { runUnified, engineOf } from '@/lib/scriptlang/unified';
-import { sweepVariants, rankVariants, DEFAULT_SWEEP, combosOf, alignVariantCfg, type SweepConfig, type SweepAxis, type VariantRun, type SweepableInput } from '@/lib/scriptlang/variants';
-import { runMatrix, rankMatrix, type MatrixRow } from '@/lib/scriptlang/matrix';
-import { defaultScript, SCRIPT_CATEGORIES, BUILTIN_SCRIPTS } from '@/lib/scriptlang/library';
-import { BUILTIN_PINE_SCRIPTS } from '@/lib/pinewasm/library';
+import { runScript } from '@/lib/scriptlang/internal';
+import { defaultScript, SCRIPT_CATEGORIES } from '@/lib/scriptlang/library';
 import type { RunResult, ScriptBar } from '@/lib/scriptlang/types';
 import type { LoopJobPublic, LoopCriteria } from '@/lib/ai/backtest-loop';
 import { DEFAULT_LOOP_CRITERIA } from '@/lib/scriptlang/walkforward';
 import type { McMethod } from '@/lib/scriptlang/montecarlo';
 import type { StudyStats } from '@/lib/scriptlang/study';
 
-/** The tabs of the panel below the chart — deliberately FEW (minimalism):
- *  everything the studio does lives in four places, each with its own
- *  internal sub-views instead of a tenth top-level button. */
-export type BottomTab = 'editor' | 'backtest' | 'optimize' | 'library';
-/** inside the Backtest tab */
-export type BacktestView = 'results' | 'performance' | 'sim';
-/** inside the Optimize tab */
-export type OptimizeView = 'sweep' | 'matrix' | 'loop';
-/** inside the Library tab */
-export type LibraryView = 'volscript' | 'pine' | 'options' | 'data';
-
-/** map a pre-v4 persisted tab id onto the new structure */
-const LEGACY_TAB_MAP: Record<string, { tab: BottomTab; backtestView?: BacktestView; optimizeView?: OptimizeView; libraryView?: LibraryView }> = {
-  editor: { tab: 'editor' },
-  ai: { tab: 'editor' },
-  backtest: { tab: 'backtest', backtestView: 'results' },
-  performance: { tab: 'backtest', backtestView: 'performance' },
-  simulation: { tab: 'backtest', backtestView: 'sim' },
-  loop: { tab: 'optimize', optimizeView: 'loop' },
-  variants: { tab: 'optimize', optimizeView: 'sweep' },
-  options: { tab: 'library', libraryView: 'options' },
-  library: { tab: 'library', libraryView: 'volscript' },
-  data: { tab: 'library', libraryView: 'data' },
-};
+/** The tabs of the panel that lives directly below the chart. */
+export type BottomTab = 'editor' | 'backtest' | 'performance' | 'simulation' | 'loop' | 'library' | 'options' | 'data' | 'ai';
 
 export interface UserScript {
   id: string;
@@ -86,8 +61,8 @@ export interface ChatMessage {
   ts: number;
 }
 
-export type TfKey2 = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d';
-export const SCRIPTLAB_TFS: TfKey2[] = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+export type TfKey2 = '5m' | '15m' | '30m' | '1h' | '4h' | '1d';
+export const SCRIPTLAB_TFS: TfKey2[] = ['5m', '15m', '30m', '1h', '4h', '1d'];
 export const SCRIPTLAB_SYMBOLS = ['BTC', 'ETH', 'SOL'] as const;
 
 /** default share of the workspace the price chart takes (rest = the panel) */
@@ -105,52 +80,6 @@ export const REPLAY_SPEEDS: { label: string; ms: number }[] = [
 
 /** the live playback timer — module-level so it survives store re-creation */
 let replayTimer: ReturnType<typeof setInterval> | null = null;
-
-/** rerun debounce + stale-run guard — module-level so they survive store re-creation */
-let rerunTimer: ReturnType<typeof setTimeout> | null = null;
-let rerunToken = 0;
-/** abort flag for the running variant sweep */
-let variantAbort: { aborted: boolean } = { aborted: false };
-/** abort flag for the running matrix */
-let matrixAbort: { aborted: boolean } = { aborted: false };
-
-/** resolve matrix script names against BOTH strategy catalogs + the user's
- *  saved strategies — the matrix panel lists exactly these */
-export function resolveMatrixScripts(
-  names: string[],
-  userScripts: UserScript[],
-): Array<{ name: string; code: string }> {
-  const out: Array<{ name: string; code: string }> = [];
-  for (const n of names) {
-    const pine = BUILTIN_PINE_SCRIPTS.find((s) => s.name === n && s.kind === 'strategy');
-    if (pine) {
-      out.push({ name: pine.name, code: pine.code });
-      continue;
-    }
-    const vol = BUILTIN_SCRIPTS.find((s) => s.name === n && s.kind === 'strategy');
-    if (vol) {
-      out.push({ name: vol.name, code: vol.code });
-      continue;
-    }
-    const user = userScripts.find((s) => s.name === n && (s.kind === 'strategy' || s.kind === 'pine-strategy'));
-    if (user) out.push({ name: user.name, code: user.code });
-  }
-  return out;
-}
-
-/** the default matrix — a fast, interesting starter set (ORB headlines) */
-export const DEFAULT_MATRIX_CFG = {
-  symbols: ['BTC'],
-  tfs: ['1h', '4h'],
-  scriptNames: [
-    'Opening Range Breakout',
-    'Scalping Combo 1m',
-    'Impulse Breakout Bot',
-    'Turtle Donchian System',
-    'Smart Money Concepts Backtest',
-  ],
-  limit: 500,
-};
 
 /** slice bars to the replay cursor (identity when replay is off) */
 function replaySlice(bars: ScriptBar[] | null, active: boolean, idx: number): ScriptBar[] | null {
@@ -180,15 +109,9 @@ interface ScriptLabState {
   inputs: Record<string, number | boolean | string>;
   result: RunResult | null;
   running: boolean;
-  /** which engine the current draft runs on (pine = real Pine v6) */
-  scriptEngine: 'pine' | 'volscript';
 
   // unified layout — chart on top, one panel below it
   bottomTab: BottomTab;
-  /** sub-views inside the four tabs (minimalism: one strip, deep tabs) */
-  backtestView: BacktestView;
-  optimizeView: OptimizeView;
-  libraryView: LibraryView;
   aiOpen: boolean;
   chartSplitPct: number;
   bottomCollapsed: boolean;
@@ -230,22 +153,6 @@ interface ScriptLabState {
   simSeed: number;
   simRuinDdPct: number;
 
-  // variant sweep (the Optimize tab's "inputs" view — deterministic
-  // optimization; criteria + trainPct are SHARED with the AI loop so one set
-  // of optimization settings drives the autonomous and the manual sweeps)
-  variantCfg: SweepConfig;
-  variantRuns: VariantRun[];
-  variantRunning: boolean;
-  variantProgress: { done: number; total: number } | null;
-  variantBestId: string | null;
-
-  // the matrix (the Optimize tab's "timeframes" view — every selected
-  // strategy × symbol × timeframe, professionally scored)
-  matrixCfg: { symbols: string[]; tfs: string[]; scriptNames: string[]; limit: number };
-  matrixRows: MatrixRow[];
-  matrixRunning: boolean;
-  matrixProgress: { done: number; total: number } | null;
-
   // user scripts
   userScripts: UserScript[];
 
@@ -260,9 +167,6 @@ interface ScriptLabState {
   newFromTemplate: (kind: 'indicator' | 'strategy') => void;
 
   setBottomTab: (tab: BottomTab) => void;
-  setBacktestView: (v: BacktestView) => void;
-  setOptimizeView: (v: OptimizeView) => void;
-  setLibraryView: (v: LibraryView) => void;
   toggleAiOpen: () => void;
   setChartSplitPct: (pct: number) => void;
   resetChartSplit: () => void;
@@ -290,18 +194,6 @@ interface ScriptLabState {
 
   // simulation
   setSimConfig: (patch: { method?: McMethod; runs?: number; seed?: number; ruinDdPct?: number }) => void;
-
-  // variant sweep
-  setVariantCfg: (patch: { a?: Partial<SweepAxis>; b?: Partial<SweepAxis> }) => void;
-  runVariantSweep: () => Promise<void>;
-  abortVariantSweep: () => void;
-  /** apply a variant's inputs to the editor + chart and jump to the backtest */
-  applyVariant: (id: string) => void;
-
-  // the matrix
-  setMatrixCfg: (patch: { symbols?: string[]; tfs?: string[]; scriptNames?: string[]; limit?: number }) => void;
-  runMatrix: () => Promise<void>;
-  abortMatrix: () => void;
   /** the one AI desk action — shared by the AI panel and the editor's fix button */
   aiSend: (mode: 'generate' | 'explain' | 'improve' | 'translate' | 'fix', text?: string, useCurrentCode?: boolean) => Promise<void>;
   /**
@@ -344,12 +236,8 @@ export const useScriptLab = create<ScriptLabState>()(
       inputs: {},
       result: null,
       running: false,
-      scriptEngine: 'volscript',
 
       bottomTab: 'editor',
-      backtestView: 'results',
-      optimizeView: 'sweep',
-      libraryView: 'volscript',
       aiOpen: true,
       chartSplitPct: DEFAULT_CHART_SPLIT,
       bottomCollapsed: false,
@@ -376,22 +264,6 @@ export const useScriptLab = create<ScriptLabState>()(
       simRuns: 1000,
       simSeed: 7,
       simRuinDdPct: 30,
-
-      variantCfg: { ...DEFAULT_SWEEP, a: { ...DEFAULT_SWEEP.a }, b: { ...DEFAULT_SWEEP.b } },
-      variantRuns: [],
-      variantRunning: false,
-      variantProgress: null,
-      variantBestId: null,
-
-      matrixCfg: {
-        symbols: [...DEFAULT_MATRIX_CFG.symbols],
-        tfs: [...DEFAULT_MATRIX_CFG.tfs],
-        scriptNames: [...DEFAULT_MATRIX_CFG.scriptNames],
-        limit: DEFAULT_MATRIX_CFG.limit,
-      },
-      matrixRows: [],
-      matrixRunning: false,
-      matrixProgress: null,
 
       userScripts: [],
 
@@ -432,69 +304,34 @@ export const useScriptLab = create<ScriptLabState>()(
         if (!visible || visible.length === 0) return;
         const code = opts?.code ?? scriptCode;
         const mergedInputs = { ...inputs, ...(opts?.inputs ?? {}) };
-        set({ running: true, scriptEngine: engineOf(code) });
-        const token = ++rerunToken;
-        // a beat of debounce keeps the worker queue short while typing; pine
-        // compiles off-thread, volscript resolves on the next microtask
-        if (rerunTimer) clearTimeout(rerunTimer);
-        rerunTimer = setTimeout(() => {
-          void runUnified(code, visible, { inputs: mergedInputs })
-            .then((result) => {
-              if (token !== rerunToken) return; // a newer run superseded this one
-              const patch: Partial<ScriptLabState> = {
-                result,
-                running: false,
-                inputs: mergedInputs,
-                scriptEngine: engineOf(code),
-              };
-              // a script that just arrived from the library / AI desk / template:
-              // reveal the backtest results below the chart straight away
-              if (get().autoShowBacktest) {
-                patch.autoShowBacktest = false;
-                if (result.ok && result.kind === 'strategy' && !replayActive) patch.bottomTab = 'backtest';
-              }
-              set(patch);
-              // a strategy result landed — keep the sweep axes pointed at
-              // inputs that EXIST on this script (a newly applied strategy
-              // gets a suggested ladder so "run sweep" is one click away)
-              if (result.ok && result.kind === 'strategy') {
-                const sweepable: SweepableInput[] = result.inputs
-                  .filter((s) => s.type === 'int' || s.type === 'float')
-                  .map((s) => ({
-                    key: s.key,
-                    title: s.title,
-                    def: Number(s.def),
-                    minval: s.minval,
-                    maxval: s.maxval,
-                    isInt: s.type === 'int',
-                  }));
-                const aligned = alignVariantCfg(get().variantCfg, sweepable);
-                if (aligned) set({ variantCfg: aligned });
-              }
-              // replaying a strategy re-runs every bar — the runs ledger records the
-              // full-window run only (the non-replay rerun), never the replay steps
-              if (result.ok && result.kind === 'strategy' && !replayActive) {
-                // append-only track record — fire and forget, never blocks the UI
-                const { symbol, tf } = get();
-                void fetch('/api/scriptlab/runs', {
-                  method: 'POST',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({
-                    scriptName: get().scriptName,
-                    symbol,
-                    tf,
-                    bars: visible.length,
-                    metrics: result.backtest?.stats,
-                    code,
-                  }),
-                }).catch(() => undefined);
-              }
-            })
-            .catch(() => {
-              if (token !== rerunToken) return;
-              set({ running: false });
-            });
-        }, 90);
+        set({ running: true });
+        const result = runScript(code, visible, { inputs: mergedInputs });
+        const patch: Partial<ScriptLabState> = { result, running: false, inputs: mergedInputs };
+        // a script that just arrived from the library / AI desk / template:
+        // reveal the backtest results below the chart straight away
+        if (get().autoShowBacktest) {
+          patch.autoShowBacktest = false;
+          if (result.ok && result.kind === 'strategy' && !replayActive) patch.bottomTab = 'backtest';
+        }
+        set(patch);
+        // replaying a strategy re-runs every bar — the runs ledger records the
+        // full-window run only (the non-replay rerun), never the replay steps
+        if (result.ok && result.kind === 'strategy' && !replayActive) {
+          // append-only track record — fire and forget, never blocks the UI
+          const { symbol, tf } = get();
+          void fetch('/api/scriptlab/runs', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              scriptName: get().scriptName,
+              symbol,
+              tf,
+              bars: visible.length,
+              metrics: result.backtest?.stats,
+              code,
+            }),
+          }).catch(() => undefined);
+        }
       },
 
       setCode: (code) => set({ scriptCode: code, scriptDirty: true }),
@@ -541,9 +378,6 @@ export const useScriptLab = create<ScriptLabState>()(
       },
 
       setBottomTab: (tab) => set({ bottomTab: tab, bottomCollapsed: false }),
-      setBacktestView: (v) => set({ backtestView: v, bottomTab: 'backtest', bottomCollapsed: false }),
-      setOptimizeView: (v) => set({ optimizeView: v, bottomTab: 'optimize', bottomCollapsed: false }),
-      setLibraryView: (v) => set({ libraryView: v, bottomTab: 'library', bottomCollapsed: false }),
       toggleAiOpen: () => set({ aiOpen: !get().aiOpen }),
       setChartSplitPct: (pct) => set({ chartSplitPct: Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, pct)) }),
       resetChartSplit: () => set({ chartSplitPct: DEFAULT_CHART_SPLIT }),
@@ -794,112 +628,6 @@ export const useScriptLab = create<ScriptLabState>()(
         });
       },
 
-      // ── variant sweep (the Variants tab) ────────────────────────────────
-      setVariantCfg: (patch) => {
-        set((s) => ({
-          variantCfg: {
-            a: { ...s.variantCfg.a, ...(patch.a ?? {}) },
-            b: { ...s.variantCfg.b, ...(patch.b ?? {}) },
-          },
-        }));
-      },
-
-      runVariantSweep: async () => {
-        const { scriptCode, bars, inputs, variantCfg, loopCriteria, loopTrainPct, replayActive } = get();
-        if (!bars || bars.length < 60 || replayActive) return;
-        const combos = combosOf(variantCfg);
-        if (!combos.length) return;
-        variantAbort = { aborted: false };
-        set({
-          variantRunning: true,
-          variantProgress: { done: 0, total: combos.length },
-          variantRuns: [],
-          variantBestId: null,
-        });
-        try {
-          const runs = await sweepVariants({
-            code: scriptCode,
-            bars,
-            baseInputs: inputs,
-            cfg: variantCfg,
-            criteria: loopCriteria,
-            trainPct: loopTrainPct,
-            signal: variantAbort,
-            onProgress: (done, total) => {
-              // throttle store writes — the table reads them live
-              if (done % 2 === 0 || done === total) set({ variantProgress: { done, total } });
-            },
-          });
-          const ranked = rankVariants(runs);
-          set({
-            variantRuns: ranked,
-            variantRunning: false,
-            variantProgress: null,
-            variantBestId: ranked.find((r) => r.ok && r.heldUp)?.id ?? ranked[0]?.id ?? null,
-          });
-        } catch {
-          set({ variantRunning: false, variantProgress: null });
-        }
-      },
-
-      abortVariantSweep: () => {
-        variantAbort.aborted = true;
-      },
-
-      applyVariant: (id) => {
-        const { variantRuns } = get();
-        const hit = variantRuns.find((r) => r.id === id);
-        if (!hit || !hit.ok) return;
-        set({ variantBestId: id, inputs: { ...get().inputs, ...hit.inputs } });
-        get().rerun({ inputs: { ...hit.inputs } });
-        set({ bottomTab: 'backtest' });
-      },
-
-      // ── the matrix — strategies × symbols × timeframes ─────────────────
-      setMatrixCfg: (patch) => {
-        set((s) => ({
-          matrixCfg: {
-            symbols: patch.symbols ?? s.matrixCfg.symbols,
-            tfs: patch.tfs ?? s.matrixCfg.tfs,
-            scriptNames: patch.scriptNames ?? s.matrixCfg.scriptNames,
-            limit: patch.limit ?? s.matrixCfg.limit,
-          },
-        }));
-      },
-
-      runMatrix: async () => {
-        const { matrixCfg, loopCriteria, loopTrainPct, userScripts } = get();
-        const scripts = resolveMatrixScripts(matrixCfg.scriptNames, userScripts);
-        if (!scripts.length || !matrixCfg.symbols.length || !matrixCfg.tfs.length) return;
-        const total = Math.min(
-          scripts.length * matrixCfg.symbols.length * matrixCfg.tfs.length,
-          240,
-        );
-        matrixAbort = { aborted: false };
-        set({ matrixRunning: true, matrixProgress: { done: 0, total }, matrixRows: [] });
-        const soFar: MatrixRow[] = [];
-        try {
-          const rows = await runMatrix({
-            cfg: { ...matrixCfg, scripts, criteria: loopCriteria, trainPct: loopTrainPct },
-            onProgress: (done, t, row) => {
-              soFar.push(row);
-              // live-ranked table — the matrix grows as it runs
-              if (done % 2 === 0 || done === t) {
-                set({ matrixRows: rankMatrix([...soFar]), matrixProgress: { done, total: t } });
-              }
-            },
-            signal: matrixAbort,
-          });
-          set({ matrixRows: rankMatrix(rows), matrixRunning: false, matrixProgress: null });
-        } catch {
-          set({ matrixRunning: false, matrixProgress: null });
-        }
-      },
-
-      abortMatrix: () => {
-        matrixAbort.aborted = true;
-      },
-
       aiSend: async (mode, text, useCurrentCode = false) => {
         // translate + fix run through the VERIFIED resolver: every AI attempt
         // is compiled server-side on the live dataset, errors looped back —
@@ -1050,22 +778,14 @@ export const useScriptLab = create<ScriptLabState>()(
       name: 'volos-scriptlab',
       storage: createJSONStorage(() => localStorage),
       skipHydration: true, // rehydrate from an effect — keeps SSR/hydration safe
-      version: 4,
+      version: 3,
       migrate: (persisted) => {
-        // v1 kept a floating-window layout — retired long ago; v4 collapsed
-        // the ten-tab strip into four tabs with internal sub-views (a legacy
-        // persisted tab id maps onto the new structure).
+        // v1 kept a floating-window layout — retired in favor of the unified
+        // chart + below-panel studio; drop the stale window geometry. v3 adds
+        // loop + simulation config (defaults merge in automatically).
         const s = persisted as Record<string, unknown>;
         const { windows: _w, zTop: _z, ...rest } = s;
-        const r = rest as Record<string, unknown>;
-        const legacy = typeof r.bottomTab === 'string' ? LEGACY_TAB_MAP[r.bottomTab as string] : undefined;
-        if (legacy) {
-          r.bottomTab = legacy.tab;
-          if (legacy.backtestView) r.backtestView = legacy.backtestView;
-          if (legacy.optimizeView) r.optimizeView = legacy.optimizeView;
-          if (legacy.libraryView) r.libraryView = legacy.libraryView;
-        }
-        return r as unknown as ScriptLabState;
+        return rest as unknown as ScriptLabState;
       },
       partialize: (s) => ({
         symbol: s.symbol,
@@ -1077,9 +797,6 @@ export const useScriptLab = create<ScriptLabState>()(
         scriptDescription: s.scriptDescription,
         inputs: s.inputs,
         bottomTab: s.bottomTab,
-        backtestView: s.backtestView,
-        optimizeView: s.optimizeView,
-        libraryView: s.libraryView,
         aiOpen: s.aiOpen,
         chartSplitPct: s.chartSplitPct,
         bottomCollapsed: s.bottomCollapsed,
@@ -1091,8 +808,6 @@ export const useScriptLab = create<ScriptLabState>()(
         simMethod: s.simMethod,
         simRuns: s.simRuns,
         simRuinDdPct: s.simRuinDdPct,
-        variantCfg: s.variantCfg,
-        matrixCfg: s.matrixCfg,
       }),
     },
   ),

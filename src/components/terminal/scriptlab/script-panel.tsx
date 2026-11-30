@@ -9,89 +9,44 @@
 //                   studio: backtesting and pinescript live right under the
 //                   price chart)
 //
-// MINIMALISM: the strip used to carry ten top-level tabs; it now carries
-// FOUR, each with its own internal sub-views —
-//
-//   Editor      the code + the AI desk + pine v6 import, side by side
-//   Backtest    results · performance · monte carlo
-//   Optimize    input sweep · timeframe matrix · AI loop
-//   Library     volscript templates · tradeiq pine v6 · options · dataset
-//
-// The SplitDivider is the draggable chart/panel split (double-click resets,
-// ↑/↓ nudges).
+// Everything below is driven by the scriptlab store, so the same panel works
+// identically in both places: Pine Editor · Backtest · Performance · Options ·
+// Library · Dataset. The SplitDivider is the draggable chart/panel split
+// (double-click resets, ↑/↓ nudges).
 // ─────────────────────────────────────────────────────────────────────────────
 
 import React, { useRef } from 'react';
 import {
-  Code2, Library, FlaskConical, ChevronsDown, ChevronsUp, TrendingUp, TrendingDown,
-  SlidersHorizontal, Gauge, Dices, Repeat, LayoutGrid, BarChart3, Waves,
+  Code2, Library, FlaskConical, Sparkles, Database, Gauge, BrainCircuit,
+  ChevronsDown, ChevronsUp, TrendingUp, TrendingDown, Repeat, Dices,
 } from 'lucide-react';
-import { useScriptLab, type BottomTab, type BacktestView, type OptimizeView } from '@/stores/scriptlab-store';
+import { useScriptLab, type BottomTab } from '@/stores/scriptlab-store';
 import { EditorPanel } from './editor-panel';
 import { BacktestPanel } from './backtest-panel';
 import { PerformancePanel } from './performance-panel';
 import { SimPanel } from './sim-panel';
 import { LoopPanel } from './loop-panel';
-import { VariantsPanel } from './variants-panel';
-import { MatrixPanel } from './matrix-panel';
+import { OptionsPanel } from './options-panel';
 import { LibraryPanel } from './library-panel';
+import { DataPanel } from './data-panel';
+import { AiPanel } from './ai-panel';
 
 export const BOTTOM_TABS: { id: BottomTab; label: string; icon: React.ReactNode; hint: string }[] = [
-  { id: 'editor', label: 'Editor', icon: <Code2 className="h-3.5 w-3.5" />, hint: 'pinescript-style code · settings · pine v6 import · the AI desk writes and fixes it with you' },
-  { id: 'backtest', label: 'Backtest', icon: <FlaskConical className="h-3.5 w-3.5" />, hint: 'equity curve · fills · performance analytics · monte carlo' },
-  { id: 'optimize', label: 'Optimize', icon: <SlidersHorizontal className="h-3.5 w-3.5" />, hint: 'input sweep · the strategies × timeframes matrix · the AI backtest loop' },
-  { id: 'library', label: 'Library', icon: <Library className="h-3.5 w-3.5" />, hint: 'volscript templates · tradeiq pine v6 ports · the options bridge · the dataset' },
+  { id: 'editor', label: 'Pine Editor', icon: <Code2 className="h-3.5 w-3.5" />, hint: 'pinescript-style code · settings · the AI desk writes it with you' },
+  { id: 'backtest', label: 'Backtest', icon: <FlaskConical className="h-3.5 w-3.5" />, hint: 'equity curve · fills · trade list' },
+  { id: 'performance', label: 'Performance', icon: <Gauge className="h-3.5 w-3.5" />, hint: 'drawdown · distributions · streaks · monthly returns' },
+  { id: 'simulation', label: 'Simulation', icon: <Dices className="h-3.5 w-3.5" />, hint: 'Monte Carlo over the trade list — resample/shuffle, equity fan chart, P95-P99 drawdown, risk of ruin, streaks & recovery' },
+  { id: 'loop', label: 'AI Loop', icon: <Repeat className="h-3.5 w-3.5" />, hint: 'the backtest loop — the desk autonomously improves the applied strategy, every attempt scored in-sample AND out-of-sample, curve fits flagged' },
+  { id: 'options', label: 'Options', icon: <Sparkles className="h-3.5 w-3.5" />, hint: 'EXPERIMENTAL · the Strategy Lab bridge — 131 options strategies compile into VolScript and apply to this chart' },
+  { id: 'ai', label: 'AI Desk', icon: <BrainCircuit className="h-3.5 w-3.5" />, hint: 'the strategy copilot — compose strategies in plain English · translate Pine (verified) · issues in the script resolved by AI' },
+  { id: 'library', label: 'Library', icon: <Library className="h-3.5 w-3.5" />, hint: '18 categories · templates + saved scripts' },
+  { id: 'data', label: 'Dataset', icon: <Database className="h-3.5 w-3.5" />, hint: 'bars provenance · coverage · refresh' },
 ];
-
-const BACKTEST_VIEWS: { id: BacktestView; label: string; icon: React.ReactNode }[] = [
-  { id: 'results', label: 'results', icon: <BarChart3 className="h-3 w-3" /> },
-  { id: 'performance', label: 'performance', icon: <Gauge className="h-3 w-3" /> },
-  { id: 'sim', label: 'monte carlo', icon: <Dices className="h-3 w-3" /> },
-];
-
-const OPTIMIZE_VIEWS: { id: OptimizeView; label: string; icon: React.ReactNode }[] = [
-  { id: 'sweep', label: 'input sweep', icon: <SlidersHorizontal className="h-3 w-3" /> },
-  { id: 'matrix', label: 'timeframe matrix', icon: <LayoutGrid className="h-3 w-3" /> },
-  { id: 'loop', label: 'ai loop', icon: <Repeat className="h-3 w-3" /> },
-];
-
-/** a compact segmented control — the sub-view switcher inside a tab */
-function SubNav<T extends string>({
-  views,
-  value,
-  onChange,
-}: {
-  views: Array<{ id: T; label: string; icon: React.ReactNode }>;
-  value: T;
-  onChange: (v: T) => void;
-}) {
-  return (
-    <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-zinc-800/80 bg-zinc-950/60 p-0.5">
-      {views.map((v) => (
-        <button
-          key={v.id}
-          onClick={() => onChange(v.id)}
-          className={`flex items-center gap-1 rounded px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider transition ${
-            value === v.id
-              ? 'bg-teal-950/60 text-teal-300 ring-1 ring-teal-500/30'
-              : 'text-zinc-500 hover:text-zinc-200'
-          }`}
-        >
-          {v.icon}
-          <span>{v.label}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
 
 /** the unified panel: everything about the running script, below the chart. */
 export function ScriptPanel() {
   const {
-    bottomTab, setBottomTab,
-    backtestView, setBacktestView,
-    optimizeView, setOptimizeView,
-    bottomCollapsed, toggleBottomCollapsed,
+    bottomTab, setBottomTab, bottomCollapsed, toggleBottomCollapsed,
     result, scriptName,
   } = useScriptLab();
 
@@ -100,7 +55,7 @@ export function ScriptPanel() {
 
   return (
     <div className={`flex min-h-0 flex-col ${bottomCollapsed ? 'shrink-0' : 'flex-1'}`}>
-      {/* tab strip — four tabs, one glance chip, one collapse */}
+      {/* tab strip */}
       <div className="flex min-h-[34px] flex-wrap items-center gap-1 border-y border-zinc-800/70 bg-zinc-950/70 px-2 py-1">
         {BOTTOM_TABS.map((t) => {
           const active = !bottomCollapsed && bottomTab === t.id;
@@ -109,7 +64,7 @@ export function ScriptPanel() {
               key={t.id}
               onClick={() => (bottomCollapsed && bottomTab === t.id ? toggleBottomCollapsed() : setBottomTab(t.id))}
               title={`${t.label} — ${t.hint}`}
-              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[10px] font-medium transition ${
+              className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-[10px] font-medium transition ${
                 active
                   ? 'bg-teal-950/50 text-teal-300 ring-1 ring-teal-500/30'
                   : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
@@ -161,44 +116,16 @@ export function ScriptPanel() {
 
       {/* tab body */}
       {!bottomCollapsed && (
-        <div className="flex min-h-[240px] flex-1 flex-col overflow-hidden">
+        <div className="min-h-[240px] flex-1 overflow-hidden">
           {bottomTab === 'editor' && <EditorPanel />}
-
-          {bottomTab === 'backtest' && (
-            <>
-              <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800/60 bg-zinc-950/40 px-2.5 py-1">
-                <SubNav views={BACKTEST_VIEWS} value={backtestView} onChange={setBacktestView} />
-                {backtestView === 'performance' && (
-                  <span className="flex items-center gap-1 text-[8px] uppercase tracking-wider text-zinc-600">
-                    <Waves className="h-2.5 w-2.5" /> drawdown · distributions · streaks · monthly
-                  </span>
-                )}
-              </div>
-              <div className="min-h-0 flex-1">
-                {backtestView === 'results' && <BacktestPanel />}
-                {backtestView === 'performance' && <PerformancePanel />}
-                {backtestView === 'sim' && <SimPanel />}
-              </div>
-            </>
-          )}
-
-          {bottomTab === 'optimize' && (
-            <>
-              <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800/60 bg-zinc-950/40 px-2.5 py-1">
-                <SubNav views={OPTIMIZE_VIEWS} value={optimizeView} onChange={setOptimizeView} />
-                <span className="text-[8px] uppercase tracking-wider text-zinc-600">
-                  one set of criteria drives every optimizer
-                </span>
-              </div>
-              <div className="min-h-0 flex-1">
-                {optimizeView === 'sweep' && <VariantsPanel />}
-                {optimizeView === 'matrix' && <MatrixPanel />}
-                {optimizeView === 'loop' && <LoopPanel />}
-              </div>
-            </>
-          )}
-
+          {bottomTab === 'backtest' && <BacktestPanel />}
+          {bottomTab === 'performance' && <PerformancePanel />}
+          {bottomTab === 'simulation' && <SimPanel />}
+          {bottomTab === 'loop' && <LoopPanel />}
+          {bottomTab === 'options' && <OptionsPanel />}
+          {bottomTab === 'ai' && <AiPanel />}
           {bottomTab === 'library' && <LibraryPanel />}
+          {bottomTab === 'data' && <DataPanel />}
         </div>
       )}
     </div>

@@ -23,7 +23,7 @@
 // deterministic fake model and no network.
 // ---------------------------------------------------------------------------
 
-import { runUnified, isPineScript } from '@/lib/scriptlang/unified';
+import { runScript } from '@/lib/scriptlang/internal';
 import type { RunResult, ScriptBar, InputSpec } from '@/lib/scriptlang/types';
 import { VOLSCRIPT_REFERENCE } from '@/lib/scriptlang/ai-reference';
 import {
@@ -345,18 +345,16 @@ function familyOf(code: string, kind: LoopAttemptKind): string {
   return 'General';
 }
 
-async function evaluate(
+function evaluate(
   j: InternalJob,
   label: string,
   kind: LoopAttemptKind,
   code: string,
   inputs?: Record<string, number | boolean | string>,
   aiNote?: string,
-): Promise<InternalAttempt> {
+): InternalAttempt {
   j.phase = 'backtesting';
-  // engine-agnostic: pine baselines (the TradeIQ catalog) run on PineWASM,
-  // VolScript on the in-page interpreter — same RunResult contract
-  const run = await runUnified(code, j.bars, { inputs });
+  const run = runScript(code, j.bars, { inputs });
   const base: InternalAttempt = {
     idx: j.attempts.length,
     label,
@@ -409,47 +407,8 @@ async function evaluate(
 
 // ── the AI prompt ───────────────────────────────────────────────────────────
 
-// ── the Pine v6 loop reference — a compact, engine-proven strategy shape ────
-const PINE_LOOP_REFERENCE = `//@version=6
-strategy("Z Band Reversion", overlay=true,
-     commission_type=strategy.commission.percent, commission_value=0.05)
-len  = input.int(20, "Band Length", minval=5)
-mult = input.float(2.0, "Band Width", step=0.1)
-basis = ta.sma(close, len)
-dev   = mult * ta.stdev(close, len)
-upper = basis + dev
-lower = basis - dev
-
-// long when price closes back inside the lower band; reverse entries flip sides
-longSig  = ta.crossover(close, lower)
-shortSig = ta.crossunder(close, upper)
-
-var float stopPx = na
-var float tgtPx  = na
-atr = ta.atr(14)
-if longSig and strategy.position_size <= 0
-    strategy.entry("long", strategy.long)
-    stopPx := close - 1.5 * atr
-    tgtPx  := close + 2.0 * atr
-if shortSig and strategy.position_size >= 0
-    strategy.entry("short", strategy.short)
-    stopPx := close + 1.5 * atr
-    tgtPx  := close - 2.0 * atr
-// re-declare the exit while in position — the engine persists it from entry
-if strategy.position_size > 0
-    strategy.exit("lx", from_entry="long", stop=stopPx, limit=tgtPx)
-if strategy.position_size < 0
-    strategy.exit("sx", from_entry="short", stop=stopPx, limit=tgtPx)
-
-plot(basis, "Basis", color=color.new(color.orange, 0))
-p1 = plot(upper, "Upper", color=color.new(color.teal, 0))
-p2 = plot(lower, "Lower", color=color.new(color.teal, 0))
-fill(p1, p2, color=color.new(color.teal, 92))`;
-
 function buildVariantPrompt(j: InternalJob, best: InternalAttempt | null): string {
   const c = j.criteria;
-  // pine baselines (the TradeIQ pine v6 catalog) keep the loop in Pine
-  const isPine = isPineScript(best?.code ?? j.attempts[0]?.code ?? '');
   const aiAttempts = j.attempts.filter((a) => a.kind === 'ai');
   const recent = j.attempts.slice(-8).map((a) => {
     const v = a.compileOk
@@ -472,7 +431,7 @@ function buildVariantPrompt(j: InternalJob, best: InternalAttempt | null): strin
         `  failing in-sample criteria: ${best.checks.filter((k) => !k.inPass).map((k) => `${k.label} ${k.want} (has ${k.inValue.toFixed(2)})`).join('; ') || 'none — push the profit higher'}`,
         '',
         'BEST SCRIPT (improve THIS):',
-        `\`\`\`${isPineScript(best.code ?? '') ? 'pine' : 'volscript'}`,
+        '```volscript',
         best.code ?? j.attempts[0]?.code ?? '',
         '```',
       ].join('\n')
@@ -494,7 +453,7 @@ function buildVariantPrompt(j: InternalJob, best: InternalAttempt | null): strin
     : '';
 
   return [
-    `You are the strategy-improvement engine of a trading terminal. Write ONE improved variant of the ${isPine ? 'Pine Script v6' : 'VolScript'} strategy below so it scores HIGHER on the acceptance criteria, IN-SAMPLE AND OUT-OF-SAMPLE.`,
+    'You are the strategy-improvement engine of a trading terminal. Write ONE improved variant of the VolScript strategy below so it scores HIGHER on the acceptance criteria, IN-SAMPLE AND OUT-OF-SAMPLE.',
     '',
     `# Dataset: ${j.symbol} perp, ${j.tf} timeframe. ${datasetProfile(j.bars)}. Orderflow natives available: buyvol, sellvol, delta, cvd.`,
     `# Walk-forward: the first ${Math.round(j.trainPct * 100)}% of bars are IN-SAMPLE, the remaining ${Math.round((1 - j.trainPct) * 100)}% are OUT-OF-SAMPLE. Both must pass — strategies that only pass in-sample are REJECTED as curve fit.`,
@@ -512,23 +471,14 @@ function buildVariantPrompt(j: InternalJob, best: InternalAttempt | null): strin
     '- Change ONE coherent thing: a better ENTRY (regime/trend/volatility/flow), a better EXIT (trailing stop, take-profit at an R multiple), or smarter stop sizing — not everything at once.',
     '- ROBUSTNESS over curve fitting: standard parameter ranges (EMA 10-60, RSI 7-21, ATR 12-20, z-score window 20-100). No magic constants tuned to this exact window.',
     '- Trade enough: aim for at least the minimum trade count — a strategy with 5 perfect trades fails. If the baseline is too slow, switch strategy FAMILY (mean reversion / breakout / momentum), not parameters.',
-    `- Keep it a strategy(): strategy("Short Descriptive Name", overlay=true, ...) with strategy.entry + strategy.exit stops; commission as in the baseline.${isPine ? ' Pine v6 syntax: declare inputs with input.int()/input.float(), plots with plot(), and ALWAYS set stops/targets at entry (var float stopPx = na updated on entry, strategy.exit re-declared while in position).' : ''}`,
+    '- Keep it a strategy(): strategy("Short Descriptive Name", overlay=true, ...) with strategy.entry + strategy.exit stops; commission as in the baseline.',
     '- Optional edge: confirm entries with orderflow (delta/cvd rising for longs, falling for shorts) or a volatility filter (only trade when ta.atr(14) is above its own 100-bar average).',
     '- Engine note: strategy.close(id) closes whatever position is open — guard exits by direction (close longs only on long-exit conditions) or exit by reversing entries.',
     '',
-    isPine
-      ? [
-          '# Pine Script v6 reference (the baseline is REAL Pine — keep attempts in Pine v6)',
-          PINE_LOOP_REFERENCE,
-          '',
-          'Output ONLY one complete Pine Script v6 strategy in a single code fence, starting with `//@version=6`. The first comment after it must be exactly `// family: <2-3 word family name for your idea>` and then `// <one short line naming your idea>`. No prose.',
-        ]
-      : [
-          '# VolScript reference',
-          VOLSCRIPT_REFERENCE,
-          '',
-          'Output ONLY one complete VolScript script in a single code fence. The first two comment lines must be exactly: `// family: <2-3 word family name for your idea>` and `// <one short line naming your idea>`. No prose.',
-        ],
+    '# VolScript reference',
+    VOLSCRIPT_REFERENCE,
+    '',
+    'Output ONLY one complete VolScript script in a single code fence. The first two comment lines must be exactly: `// family: <2-3 word family name for your idea>` and `// <one short line naming your idea>`. No prose.',
   ].filter(Boolean).join('\n');
 }
 
@@ -547,13 +497,13 @@ function inputSig(inputs: Record<string, number | boolean | string>): string {
   return JSON.stringify(Object.keys(inputs).sort().map((k) => `${k}=${inputs[k]}`));
 }
 
-async function tuneAttempt(j: InternalJob, best: InternalAttempt, seed: number): Promise<InternalAttempt> {
+function tuneAttempt(j: InternalJob, best: InternalAttempt, seed: number): InternalAttempt {
   const code = best.code ?? j.attempts[0]?.code ?? '';
   const label = `Tune ${scriptTitle(code, best.label)}`;
-  const probe = await runUnified(code, j.bars, { inputs: best.inputs ?? {} });
+  const probe = runScript(code, j.bars, { inputs: best.inputs ?? {} });
   const specs: InputSpec[] = probe.ok ? probe.inputs : [];
   if (!specs.length) {
-    return await evaluate(j, label, 'tuning', code, best.inputs ?? {});
+    return evaluate(j, label, 'tuning', code, best.inputs ?? {});
   }
   // pick the two most tunable numeric inputs (lengths/factors first)
   const numeric = specs.filter((s) => s.type === 'int' || s.type === 'float');
@@ -562,7 +512,7 @@ async function tuneAttempt(j: InternalJob, best: InternalAttempt, seed: number):
     return rank(a) - rank(b);
   });
   const chosen = ranked.slice(0, 2);
-  if (!chosen.length) return await evaluate(j, label, 'tuning', code, best.inputs ?? {});
+  if (!chosen.length) return evaluate(j, label, 'tuning', code, best.inputs ?? {});
 
   const mults = TUNE_GRIDS[j.tunedSigs.size % TUNE_GRIDS.length];
   const combos: Array<Record<string, number | boolean | string>> = [];
@@ -601,7 +551,7 @@ async function tuneAttempt(j: InternalJob, best: InternalAttempt, seed: number):
       }
     }
   }
-  if (!combos.length) return await evaluate(j, label, 'tuning', code, best.inputs ?? {});
+  if (!combos.length) return evaluate(j, label, 'tuning', code, best.inputs ?? {});
   // deterministic evaluation order (seeded shuffle → stable across reruns)
   const rng = mulberry32(seed);
   for (let i = combos.length - 1; i > 0; i--) {
@@ -611,7 +561,7 @@ async function tuneAttempt(j: InternalJob, best: InternalAttempt, seed: number):
 
   let bestEval: InternalAttempt | null = null;
   for (const inputs of combos) {
-    const ev = await evaluate(j, label, 'tuning', code, inputs);
+    const ev = evaluate(j, label, 'tuning', code, inputs);
     if (
       !bestEval ||
       ev.score > bestEval.score ||
@@ -620,7 +570,7 @@ async function tuneAttempt(j: InternalJob, best: InternalAttempt, seed: number):
       bestEval = ev;
     }
   }
-  const out = bestEval ?? (await evaluate(j, label, 'tuning', code, best.inputs ?? {}));
+  const out = bestEval ?? evaluate(j, label, 'tuning', code, best.inputs ?? {});
   const tuned = Object.entries(out.inputs ?? {})
     .filter(([k]) => chosen.some((c) => c.key === k))
     .map(([, v]) => String(v))
@@ -737,7 +687,7 @@ function firstTick(job: InternalJob): Promise<void> {
 
 async function runJob(job: InternalJob, baselineCode: string, aiFn: AiFn): Promise<void> {
   // ── attempt 0: the baseline ────────────────────────────────────────────
-  const baseline = await evaluate(job, scriptTitle(baselineCode, 'Baseline'), 'baseline', baselineCode, {});
+  const baseline = evaluate(job, scriptTitle(baselineCode, 'Baseline'), 'baseline', baselineCode, {});
   job.attempts.push(baseline);
   if (baseline.compileOk) job.bestIdx = 0;
   job.phase = 'preparing';
@@ -775,11 +725,11 @@ async function runJob(job: InternalJob, baselineCode: string, aiFn: AiFn): Promi
       attempt = await aiAttempt(job, best, aiFn);
     } else if (best) {
       job.phase = 'tuning';
-      attempt = await tuneAttempt(job, best, job.startedAt + i);
+      attempt = tuneAttempt(job, best, job.startedAt + i);
     } else {
       // no compiling best so far — deterministic tuning from the baseline
       job.phase = 'tuning';
-      attempt = await tuneAttempt(job, { ...baseline, code: baselineCode }, job.startedAt + i);
+      attempt = tuneAttempt(job, { ...baseline, code: baselineCode }, job.startedAt + i);
     }
     job.attempts.push(attempt);
     job.updatedAt = Date.now();
@@ -817,18 +767,18 @@ async function aiAttempt(job: InternalJob, _best: InternalAttempt, aiFn: AiFn): 
   let code = extractCode(reply);
   let repairRounds = 0;
   // one compile-repair round, exactly like the verified resolver
-  let run = code ? await runUnified(code, job.bars, {}) : null;
+  let run = code ? runScript(code, job.bars, {}) : null;
   if (!code || !run?.ok) {
     const errLine = run?.error?.line ?? '?';
     const errMsg = run?.error?.message ?? 'no code fence in the reply';
     repairRounds = 1;
     const repair = [
-      `Your ${isPineScript(code ?? '') ? 'Pine v6' : 'VolScript'} attempt FAILED to compile.`,
+      'Your VolScript attempt FAILED to compile.',
       `Error at line ${errLine}: "${errMsg}".`,
       'Repair that exact construct (and only that construct), keep everything else, and output the FULL corrected script in one code fence.',
       '',
       'CURRENT (BROKEN) SCRIPT:',
-      `\`\`\`${isPineScript(code ?? '') ? 'pine' : 'volscript'}`,
+      '```volscript',
       code ?? '(no script found in your last reply — write the complete strategy now)',
       '```',
     ].join('\n');
@@ -837,7 +787,7 @@ async function aiAttempt(job: InternalJob, _best: InternalAttempt, aiFn: AiFn): 
       const code2 = extractCode(reply2);
       if (code2) {
         code = code2;
-        run = await runUnified(code, job.bars, {});
+        run = runScript(code, job.bars, {});
       }
     } catch {
       /* keep the first failure */
@@ -861,7 +811,7 @@ async function aiAttempt(job: InternalJob, _best: InternalAttempt, aiFn: AiFn): 
       const code2 = extractCode(reply2);
       if (code2) {
         code = code2;
-        run = await runUnified(code, job.bars, {});
+        run = runScript(code, job.bars, {});
       }
     } catch {
       /* keep the repeat — it will simply score the same */
@@ -877,7 +827,7 @@ async function aiAttempt(job: InternalJob, _best: InternalAttempt, aiFn: AiFn): 
     .map((l) => l.match(/^\/\/\s*(.+)$/)?.[1])
     .find((c) => c && !/^@/.test(c))
     ?.slice(0, 160);
-  const ev = await evaluate(job, label, 'ai', code ?? '', {});
+  const ev = evaluate(job, label, 'ai', code ?? '', {});
   ev.aiNote = aiNote;
   ev.repairRounds = repairRounds;
   if (isRepeat) {
