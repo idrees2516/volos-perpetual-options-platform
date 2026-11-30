@@ -62,10 +62,22 @@ def fmt_date(ts):
     import datetime
     return datetime.datetime.fromtimestamp(ts / 1000, datetime.timezone.utc).strftime("%Y-%m-%d")
 
+DESC_CACHE = {}
+try:
+    DESC_CACHE = json.load(open("/home/z/my-project/tool-results/harvest2-descriptions.json"))
+except Exception:
+    pass
+
 def concept_of(name):
+    d = DESC_CACHE.get(name, "")
+    if d:
+        return d.split(' — ')[0][:170]
     import re
     for mod in ['src/lib/pinewasm/scripts/tradingview.ts', 'src/lib/pinewasm/scripts/harvest2.ts']:
-        src = open(f'/home/z/my-project/{mod}', encoding='utf-8').read()
+        try:
+            src = open(f'/home/z/my-project/{mod}', encoding='utf-8').read()
+        except OSError:
+            continue
         m = re.search(r'name: "' + re.escape(name).replace('"', '\\"') + r'",', src)
         if m:
             dm = re.search(r'description: "((?:[^"\\]|\\.)*)"', src[m.end():m.end() + 3000])
@@ -468,7 +480,11 @@ if __name__ == "__main__":
         os.makedirs(outdir, exist_ok=True)
         for i, p in enumerate(PICKS, 1):
             slug = "".join(ch if ch.isalnum() else "-" for ch in p["name"])[:60].strip("-").lower()
-            render(f"{outdir}/{i:02d}-{slug}.gif", short=False)
+            outp = f"{outdir}/{i:02d}-{slug}.gif"
+            if os.path.exists(outp) and os.path.getsize(outp) > 50000:
+                print(f"  skip {i:02d} (exists)")
+                continue
+            render(outp, short=False, subset=[i - 1], with_intro_outro=False)
     elif mode == "one":
         idx = int(sys.argv[2])
         p = PICKS[idx]
