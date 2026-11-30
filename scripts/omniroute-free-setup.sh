@@ -65,6 +65,7 @@ fi
 #     otherwise we create a fresh one (volos-app) and capture the full value
 #     from the creation output.
 ENVF="$ROOT/.env"
+touch "$ENVF"
 REUSE="$(grep '^OMNIROUTE_API_KEY=' "$ENVF" 2>/dev/null | cut -d= -f2 || true)"
 KEY=""
 if [ -n "$REUSE" ] && curl -s -o /dev/null -m 30 -H "Authorization: Bearer $REUSE" \
