@@ -1,16 +1,19 @@
 'use client';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Script Lab — LibraryPanel. The 17-category script browser: category cards
-// with live counts (built-in + saved), full-text search, one-click "open in
-// editor + run". Saved user scripts (SQLite) merge into their categories and
-// are deletable.
+// Script Lab — LibraryPanel. The 18-category script browser: category cards
+// with live counts (built-in + saved + Pine v6), full-text search, one-click
+// "open in editor + run". Saved user scripts (SQLite) merge into their
+// categories and are deletable. The Pine v6 category is the PineWASM catalog
+// (20 engine-tested strategies fetched from /api/pinewasm/catalog) — opening
+// one applies REAL Pine to the studio: the engine routes through PineWASM
+// and the Settings Lab can sweep its settings.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   TrendingUp, Gauge, Waves, BarChart3, Network, Compass, Boxes, AudioWaveform,
-  Shapes, Ruler, Sigma, Cpu, Clock, HeartPulse, Shield, Braces, BadgeCheck,
+  Shapes, Ruler, Sigma, Cpu, Clock, HeartPulse, Shield, Braces, BadgeCheck, Trees,
   ChevronLeft, Search, Trash2, Play, Sparkles,
 } from 'lucide-react';
 import { useScriptLab } from '@/stores/scriptlab-store';
@@ -18,6 +21,14 @@ import { SCRIPT_CATEGORIES, BUILTIN_SCRIPTS } from '@/lib/scriptlang/library';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
+
+interface PineCatalogEntry {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  code: string;
+}
 
 const CATEGORY_ICONS: Record<string, React.ReactNode> = {
   trend: <TrendingUp className="h-4 w-4" />,
@@ -37,23 +48,51 @@ const CATEGORY_ICONS: Record<string, React.ReactNode> = {
   risk_exits: <Shield className="h-4 w-4" />,
   meta: <Braces className="h-4 w-4" />,
   validation: <BadgeCheck className="h-4 w-4" />,
+  pine_v6: <Trees className="h-4 w-4" />,
 };
 
 export function LibraryPanel() {
   const { userScripts, loadScript, deleteUserScript, rerun, bars } = useScriptLab();
   const [category, setCategory] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [pineCatalog, setPineCatalog] = useState<PineCatalogEntry[] | null>(null);
+
+  // the PineWASM catalog — fetched once per mount (20 strategies + code)
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/pinewasm/catalog')
+      .then((r) => r.json())
+      .then((json) => {
+        if (alive && json?.success && Array.isArray(json.data?.strategies)) {
+          setPineCatalog(json.data.strategies as PineCatalogEntry[]);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
     for (const cat of SCRIPT_CATEGORIES) c[cat.key] = 0;
     for (const s of BUILTIN_SCRIPTS) c[s.category] = (c[s.category] ?? 0) + 1;
     for (const s of userScripts) c[s.category] = (c[s.category] ?? 0) + 1;
+    if (pineCatalog) c.pine_v6 = (c.pine_v6 ?? 0) + pineCatalog.length;
     return c;
-  }, [userScripts]);
+  }, [userScripts, pineCatalog]);
 
   const listing = useMemo(() => {
     const items = [
+      ...(pineCatalog ?? []).map((s) => ({
+        name: s.name,
+        category: 'pine_v6',
+        kind: 'strategy' as const,
+        description: s.description,
+        code: s.code,
+        user: false,
+        id: `p:${s.id}`,
+      })),
       ...BUILTIN_SCRIPTS.map((s) => ({ ...s, user: false, id: `b:${s.name}` })),
       ...userScripts.map((s) => ({
         name: s.name,
@@ -76,7 +115,7 @@ export function LibraryPanel() {
       );
     }
     return [];
-  }, [category, query, userScripts]);
+  }, [category, query, userScripts, pineCatalog]);
 
   const open = (s: { name: string; code: string; category: string; description: string }) => {
     loadScript(s);
@@ -108,7 +147,7 @@ export function LibraryPanel() {
             setQuery(e.target.value);
             if (e.target.value) setCategory(null);
           }}
-          placeholder={category ? `search ${catMeta?.label}…` : 'search 17 categories…'}
+          placeholder={category ? `search ${catMeta?.label}…` : `search ${SCRIPT_CATEGORIES.length} categories…`}
           aria-label="Search scripts"
           className="h-7 border-zinc-800 bg-zinc-950 pl-6 text-[10.5px]"
         />
@@ -201,7 +240,7 @@ export function LibraryPanel() {
       </ScrollArea>
 
       <p className="mt-1.5 border-t border-zinc-800/60 pt-1.5 text-[8.5px] text-zinc-600">
-        {BUILTIN_SCRIPTS.length} built-in VolScript templates · {userScripts.length} saved by you · Pine v5-style syntax
+        {BUILTIN_SCRIPTS.length} built-in VolScript templates · {pineCatalog?.length ?? 0} Pine v6 strategies (PineWASM) · {userScripts.length} saved by you
       </p>
     </div>
   );

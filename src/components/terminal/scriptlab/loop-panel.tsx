@@ -19,6 +19,7 @@ import {
   Sparkles, SlidersHorizontal, Trophy, AlertTriangle, Clock, FileCode2, RotateCcw,
 } from 'lucide-react';
 import { useScriptLab } from '@/stores/scriptlab-store';
+import { isPineScript } from '@/lib/pinewasm/detect';
 import type { LoopJobPublic, LoopAttemptPublic } from '@/lib/ai/backtest-loop';
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
 import { Button } from '@/components/ui/button';
@@ -322,7 +323,7 @@ function passTone(pass: boolean): string {
 
 export function LoopPanel() {
   const {
-    result, scriptName, symbol, tf, limit,
+    result, scriptName, scriptCode, symbol, tf, limit,
     loopCriteria, loopTrainPct, loopMaxAttempts, loopGoal,
     loopJob, loopStarting,
     setLoopConfig, startLoop, stopLoop, applyLoopBest, setBottomTab,
@@ -331,6 +332,7 @@ export function LoopPanel() {
   const job = loopJob;
   const running = job?.status === 'running';
   const isStrategy = result?.ok && result.kind === 'strategy';
+  const pineApplied = isPineScript(scriptCode);
   const [elapsedTick, setElapsedTick] = useState(0);
   useEffect(() => {
     if (!running) return;
@@ -544,9 +546,9 @@ export function LoopPanel() {
           <Button
             size="sm"
             className="h-7 gap-1 bg-violet-600 px-2.5 text-[9.5px] font-bold text-white hover:bg-violet-500"
-            disabled={loopStarting || !isStrategy}
+            disabled={loopStarting || !isStrategy || pineApplied}
             onClick={() => void startLoop()}
-            title={isStrategy ? `Improve "${scriptName}" on ${symbol} ${tf} (${limit} bars)` : 'apply a strategy to the chart first'}
+            title={pineApplied ? 'The AI Loop writes VolScript — for Pine strategies use the Settings Lab (deterministic settings sweeps)' : isStrategy ? `Improve "${scriptName}" on ${symbol} ${tf} (${limit} bars)` : 'apply a strategy to the chart first'}
           >
             {loopStarting ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Play className="h-2.5 w-2.5" />}
             {job ? 're-run loop' : 'run loop'}
