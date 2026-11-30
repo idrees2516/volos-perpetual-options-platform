@@ -28,6 +28,8 @@ import type { StudyStats } from '@/lib/scriptlang/study';
 import { isPineScript } from '@/lib/pinewasm/detect';
 import { suggestAxis } from '@/lib/pinewasm/sweep-core';
 import type { SweepAxis } from '@/lib/pinewasm/sweep-core';
+import { strategyById } from '@/lib/pinewasm/catalog';
+import type { QuantClientAction, QuantPlanData, QuantStudioContext } from '@/lib/ai/quant-types';
 
 /** The tabs of the panel that lives directly below the chart. */
 export type BottomTab = 'editor' | 'backtest' | 'performance' | 'simulation' | 'loop' | 'settings' | 'library' | 'options' | 'data' | 'ai';
@@ -201,6 +203,18 @@ interface ScriptLabState {
   /** starting the job (POST in flight) */
   loopStarting: boolean;
 
+  // Quant copilot (the "Quant 2.0" desk — brief → plan → loop → Monte Carlo)
+  /** the copilot drawer is open */
+  quantOpen: boolean;
+  /** Auto: clientActions apply instantly; Manual: behind Apply buttons */
+  quantAuto: boolean;
+  /** "Quant's drawings" — trade markers on the chart (toggle from the copilot) */
+  showQuantDrawings: boolean;
+  /** true while a copilot-driven action is moving the chart/loop */
+  quantControlling: boolean;
+  /** the plan card's data (set by the quant_plan tool result) */
+  quantPlan: QuantPlanData | null;
+
   // Monte Carlo simulation config (the Simulation tab)
   simMethod: McMethod;
   simRuns: number;
@@ -254,6 +268,16 @@ interface ScriptLabState {
   stopLoop: () => Promise<void>;
   /** apply the loop's best variant to the chart + editor (the video's Add-to-chart) */
   applyLoopBest: () => void;
+
+  // Quant copilot
+  toggleQuantOpen: () => void;
+  setQuantAuto: (auto: boolean) => void;
+  toggleQuantDrawings: () => void;
+  setQuantPlan: (plan: QuantPlanData | null) => void;
+  /** the live studio snapshot shipped with every copilot request */
+  quantSnapshot: () => QuantStudioContext;
+  /** execute one copilot clientAction (Auto mode + Manual Apply) */
+  applyQuantAction: (action: QuantClientAction) => void;
 
   // simulation
   setSimConfig: (patch: { method?: McMethod; runs?: number; seed?: number; ruinDdPct?: number }) => void;
@@ -329,6 +353,12 @@ export const useScriptLab = create<ScriptLabState>()(
       loopGoal: '',
       loopJob: null,
       loopStarting: false,
+
+      quantOpen: false,
+      quantAuto: true,
+      showQuantDrawings: true,
+      quantControlling: false,
+      quantPlan: null,
 
       simMethod: 'resample',
       simRuns: 1000,
@@ -802,6 +832,98 @@ export const useScriptLab = create<ScriptLabState>()(
         });
         const { bars } = get();
         if (bars) setTimeout(() => get().rerun({ code: best.code, inputs: best.inputs ?? {} }), 0);
+      },
+
+      // ── Quant copilot (the "Quant 2.0" desk) ───────────────────────────
+      toggleQuantOpen: () => set((s) => ({ quantOpen: !s.quantOpen })),
+      setQuantAuto: (auto) => set({ quantAuto: auto }),
+      toggleQuantDrawings: () => set((s) => ({ showQuantDrawings: !s.showQuantDrawings })),
+      setQuantPlan: (plan) => set({ quantPlan: plan }),
+
+      quantSnapshot: () => {
+        const s = get();
+        return {
+          view: 'scriptlab' as const,
+          symbol: s.symbol,
+          tf: s.tf,
+          limit: s.limit,
+          bars: s.bars?.length ?? null,
+          barsSource: s.barsSource,
+          scriptName: s.scriptName,
+          isPine: isPineScript(s.scriptCode),
+          isStrategy: s.result?.kind === 'strategy',
+          engine: s.result ? (isPineScript(s.scriptCode) ? 'pine' : 'volscript') : null,
+          loop: s.loopJob
+            ? {
+                running: s.loopJob.status === 'running',
+                phase: s.loopJob.status === 'running' ? s.loopJob.phase : null,
+                best: s.loopJob.best ? s.loopJob.best.label : null,
+              }
+            : null,
+          criteria: s.loopCriteria,
+          trainPct: s.loopTrainPct,
+          maxAttempts: s.loopMaxAttempts,
+          code: s.scriptCode,
+        };
+      },
+
+      applyQuantAction: (action) => {
+        const s = get();
+        switch (action.type) {
+          case 'load_strategy': {
+            const strat = strategyById(action.strategyId ?? '');
+            if (!strat) break;
+            set({ quantControlling: true });
+            s.loadScript({ name: strat.name, code: strat.code, category: strat.category, description: strat.description });
+            break;
+          }
+          case 'set_dataset': {
+            set({ quantControlling: true });
+            s.setDataset({
+              ...(action.dataset?.symbol ? { symbol: action.dataset.symbol as typeof s.symbol } : {}),
+              ...(action.dataset?.tf ? { tf: action.dataset.tf as typeof s.tf } : {}),
+              ...(action.dataset?.limit ? { limit: action.dataset.limit } : {}),
+            });
+            break;
+          }
+          case 'configure_loop': {
+            set({ quantControlling: true });
+            s.setLoopConfig({
+              ...(action.loop?.criteria ? { criteria: action.loop.criteria } : {}),
+              ...(action.loop?.trainPct !== undefined ? { trainPct: action.loop.trainPct } : {}),
+              ...(action.loop?.maxAttempts !== undefined ? { maxAttempts: action.loop.maxAttempts } : {}),
+              ...(action.loop?.goal !== undefined ? { goal: action.loop.goal } : {}),
+            });
+            break;
+          }
+          case 'start_loop': {
+            set({ quantControlling: true });
+            // the loop baselines whatever is on the chart — if the editor is
+            // empty and a plan picked a base strategy, load it first
+            if (!s.scriptCode.trim() && s.quantPlan && s.quantPlan.strategy !== 'custom') {
+              const strat = strategyById(s.quantPlan.strategy);
+              if (strat) s.loadScript({ name: strat.name, code: strat.code, category: strat.category, description: strat.description });
+            }
+            if (s.replayActive) s.exitReplay();
+            void s.startLoop();
+            break;
+          }
+          case 'open_tab': {
+            if (action.tab) s.setBottomTab(action.tab);
+            break;
+          }
+          case 'run_sweep': {
+            set({ quantControlling: true });
+            if (action.axes && action.axes.length > 0) {
+              action.axes.slice(0, 3).forEach((ax, i) => s.setSweepAxis(i, ax as SweepAxis));
+              void s.runSweep();
+            } else {
+              s.autoSweepAxes();
+              void s.runSweep();
+            }
+            break;
+          }
+        }
       },
 
       setSimConfig: (patch) => {

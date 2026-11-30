@@ -218,6 +218,13 @@ export function getJob(id: string): LoopJobPublic | null {
   return j ? toPublic(j) : null;
 }
 
+/** the most recently started job (any status) — the Quant copilot's status tool. */
+export function latestJob(): LoopJobPublic | null {
+  let best: InternalJob | null = null;
+  for (const j of JOBS.values()) if (!best || j.startedAt > best.startedAt) best = j;
+  return best ? toPublic(best) : null;
+}
+
 function compact(w: WindowStats): CompactWindow {
   return {
     netProfit: +w.netProfit.toFixed(2),

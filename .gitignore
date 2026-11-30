@@ -92,3 +92,7 @@ scripts/openapi-v2.json
 !/mini-services/
 /mini-services/*
 !/mini-services/zai-shim.mjs
+
+# local OmniRoute free-AI gateway home (installed by scripts/omniroute-free-setup.sh)
+omniroute-home/
+.npmrc
