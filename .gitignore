@@ -95,3 +95,4 @@ scripts/openapi-v2.json
 
 # local OmniRoute free-AI gateway home (installed by scripts/omniroute-free-setup.sh)
 omniroute-home/
+.npmrc

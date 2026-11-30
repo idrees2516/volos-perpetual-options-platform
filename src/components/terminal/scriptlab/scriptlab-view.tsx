@@ -28,13 +28,14 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Braces, History, Database } from 'lucide-react';
+import { Braces, History, Database, Sparkles } from 'lucide-react';
 import {
   useScriptLab, SCRIPTLAB_SYMBOLS, SCRIPTLAB_TFS, REPLAY_SPEEDS, rehydrateScriptLab,
 } from '@/stores/scriptlab-store';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ScriptChart } from './script-chart';
 import { ScriptPanel, SplitDivider } from './script-panel';
+import { QuantCopilot } from './quant-copilot';
 
 export function ScriptLabView() {
   const {
@@ -42,6 +43,7 @@ export function ScriptLabView() {
     bottomCollapsed, chartSplitPct,
     replayActive, replayIdx, replayPlaying, replaySpeedMs,
     enterReplay, exitReplay, replayStep, replaySeek, replayTogglePlay, replaySetSpeed,
+    quantOpen, showQuantDrawings,
   } = useScriptLab();
 
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -169,6 +171,20 @@ export function ScriptLabView() {
           <span className="hidden sm:inline">{replayActive ? `replay ${replayIdx + 1}/${bars?.length ?? 0}` : 'replay'}</span>
         </button>
 
+        {/* Quant copilot (the "Quant 2.0" desk) */}
+        <button
+          onClick={() => useScriptLab.getState().toggleQuantOpen()}
+          className={`ml-auto flex items-center gap-1 rounded-lg border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider transition ${
+            quantOpen
+              ? 'border-teal-500/50 bg-teal-950/60 text-teal-300'
+              : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:border-teal-600/40 hover:text-teal-300'
+          }`}
+          title="Quant — the strategy copilot: brief → plan → backtest loop → Monte Carlo"
+        >
+          <Sparkles className="h-3 w-3" />
+          <span className="hidden sm:inline">Quant</span>
+        </button>
+
         {/* provenance */}
         <span className={`flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-wider ring-1 ${sourceBadge.cls}`}>
           <Database className="h-2.5 w-2.5" />
@@ -203,6 +219,7 @@ export function ScriptLabView() {
           <ScriptChart
             bars={visibleBars}
             result={result}
+            showTradeMarkers={showQuantDrawings}
             replay={
               replayActive
                 ? {
@@ -235,6 +252,9 @@ export function ScriptLabView() {
 
         {/* ── the panel: code + backtest + performance, all below the chart ─ */}
         <ScriptPanel />
+
+        {/* the Quant copilot drawer (right side, over the workspace) */}
+        <QuantCopilot />
 
         {/* running pulse */}
         {running && (

@@ -629,6 +629,28 @@ RESPAN_MODEL=glm-4-plus
 AI_PROVIDER=auto                                   # auto | omniroute | respan | zai (force GLM)
 ```
 
+**One-command free AI** — `bash scripts/omniroute-free-setup.sh` installs and
+runs OmniRoute fully inside `<repo>/omniroute-home` (git-ignored, survives
+restarts), connects the keyless Cloudflare AI Playground pool (GLM-5.2, Kimi
+K2.7-code, GPT-OSS-120B, DeepSeek V4… — $0, no upstream keys), installs the
+headless Chromium those routes need, mints an OmniRoute API key with **token
+compression disabled** (compression garbles tool-call JSON), and wires the
+project `.env` to `http://localhost:20128/v1`. Re-run it any time after a
+restart; pin a specific free model with `OMNIROUTE_MODEL=cfp/moonshotai/kimi-k2.7-code`.
+
+**Tool calls on free routes** — the keyless playground routes never emit
+native OpenAI tool calls; they role-play them as text. The
+`openai-compat` provider carries a **tool-call bridge** for exactly that: a
+strict tagged-JSON protocol injected into the prompt (with a worked example +
+a call-to-action nudge on the last user message), a streaming hold-back that
+never leaks the tag text to the browser, and a lenient extractor that
+understands every shape free models actually emit (`{"name":…,"arguments":…}`,
+`toolname{json}`, `"name"/{json}`, single quotes, markdown fences, invented
+tool names resolved to the closest real tool). Degraded routes (empty 200s)
+are treated as hard failures so the model router fails over to the GLM
+backend — the agentic copilots (the Quant desk, the research copilot) run
+unchanged on free AI.
+
 **Local gateway stack** — `bash run-local.sh --gateways` starts the whole AI
 gateway layer in the background alongside the UI (each piece is skipped
 with a warning if its binary/config is missing; GLM failover keeps the

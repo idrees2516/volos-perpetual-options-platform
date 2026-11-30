@@ -41,6 +41,8 @@ export interface ReplayControls {
 interface Props {
   bars: ScriptBar[] | null;
   result: RunResult | null;
+  /** "Quant's drawings" — backtest trade markers (▲ entry / ✕ exit) */
+  showTradeMarkers?: boolean;
   replay?: ReplayControls;
 }
 
@@ -98,7 +100,7 @@ interface Hover {
   bar: number;
 }
 
-export function ScriptChart({ bars, result, replay }: Props) {
+export function ScriptChart({ bars, result, showTradeMarkers = true, replay }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [hover, setHover] = useState<Hover | null>(null);
@@ -156,7 +158,7 @@ export function ScriptChart({ bars, result, replay }: Props) {
     const fills = result?.fills ?? [];
     const background = result?.background ?? null;
     const barColors = result?.barColors ?? null;
-    const markers = result?.backtest?.markers ?? [];
+    const markers = showTradeMarkers ? (result?.backtest?.markers ?? []) : [];
     const overlayPlots = plots.filter((p) => p.overlay);
     const subPlots = plots.filter((p) => !p.overlay);
     const subShapes = shapes.filter((s) => !s.overlay);
@@ -819,7 +821,7 @@ export function ScriptChart({ bars, result, replay }: Props) {
         ctx.fillText(fmtNum(val), plotW + 6, hover.y);
       }
     }
-  }, [bars, result, size, hover, n, tfSec, replay]);
+  }, [bars, result, size, hover, n, tfSec, replay, showTradeMarkers]);
 
   useEffect(() => {
     draw();
