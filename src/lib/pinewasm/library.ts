@@ -16,6 +16,8 @@ import { AI_SCRIPTS } from "./scripts/ai";
 import { STRATEGY_SCRIPTS } from "./scripts/strategies";
 import { MIXED_SCRIPTS } from "./scripts/mixed";
 import { WEB_STRATEGY_SCRIPTS, WEB_INDICATOR_SCRIPTS } from "./scripts/web";
+import { TRADINGVIEW_BUILTIN_SCRIPTS } from "./scripts/tradingview";
+import { HARVEST2_STRATEGY_SCRIPTS, HARVEST2_INDICATOR_SCRIPTS } from "./scripts/harvest2";
 
 export type PineCategory = {
   key: string;
@@ -65,6 +67,9 @@ export const PINE_CATEGORIES: PineCategory[] = [
   { key: "tradeiq-ai", label: "TradeIQ · AI Indicators", description: "AI-branded indicators reviewed and rebuilt by TradeIQ" },
   { key: "web-strategies", label: "Web · Strategy Ports", description: "Verified Pine ports from public GitHub collections — auto-migrated v4/v5 → v6, exit-repaired, backtested on real bars" },
   { key: "web-indicators", label: "Web · Indicator Ports", description: "Signal indicators & tools from public collections — entry/stop/target lines, divergences, zones" },
+  { key: "tradingview-builtins", label: "TradingView Built-Ins · Classic Systems", description: "Engine-safe ports of the classic strategy concepts shipped inside TradingView and its community's standard-formula canon — Stochastic, Williams %R, Awesome Oscillator, Fisher, Ichimoku, Keltner, Parabolic SAR, Aroon, Elder Ray, TSI, Chande Kroll, Choppiness, Hull, McGinley, Coppock" },
+  { key: "web-strategies-2", label: "Web Harvest II · Strategy Ports", description: "Second licensed-repo harvest (casoon v6 refresh, JoelPasapera v6, mitchell-917 lab, quant-pine) — auto-migrated, exit-repaired, verified on real bars" },
+  { key: "web-indicators-2", label: "Web Harvest II · Indicator Ports", description: "Signal indicators & tools from the second licensed-repo harvest — compile- and plot-verified on real bars" },
   { key: "mixed-advanced", label: "Advanced Mixed · Hybrid Systems", description: "Fresh hybrid systems deliberately mixing 2-4 strategy families — regime switches, squeeze+momentum, VWAP fades, liquidity sweeps, ensemble votes, ORB+ADX, ATR-regime engines, divergence+SAR, session confluence, and the Grand Confluence flagship" },
   { key: "core", label: "Pine Core", description: "Reference Pine v6 scripts exercising the engine" },
 ];
@@ -134,6 +139,9 @@ plot(slow, "SMA 30")
   ...AI_SCRIPTS,
   ...STRATEGY_SCRIPTS,
   ...MIXED_SCRIPTS,
+  ...TRADINGVIEW_BUILTIN_SCRIPTS,
+  ...HARVEST2_STRATEGY_SCRIPTS,
+  ...HARVEST2_INDICATOR_SCRIPTS,
   ...WEB_STRATEGY_SCRIPTS,
   ...WEB_INDICATOR_SCRIPTS,
 ];
