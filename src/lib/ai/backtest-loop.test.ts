@@ -103,9 +103,7 @@ describe('startLoopOnBars', () => {
   it('baseline is attempt 0 and is scored honestly', async () => {
     const fakeAi: AiFn = async () => '```volscript\n' + MR_CODE + '\n```';
     const job = await startLoopOnBars(BARS, 'synthetic', opts(2), fakeAi);
-    // engine-agnostic evaluation is async — a short deterministic job with an
-    // instant fake model may complete entirely within the first tick
-    expect(['running', 'done']).toContain(job.status);
+    expect(job.status).toBe('running');
     expect(job.attempts.length).toBeGreaterThanOrEqual(1);
     const baseline = job.attempts[0];
     expect(baseline.kind).toBe('baseline');
@@ -259,67 +257,5 @@ describe('the fake market sanity (engine contract)', () => {
       expect(mrRun.backtest.stats.winRate).toBeGreaterThan(70);
       expect(mrRun.backtest.stats.netProfitPct).toBeGreaterThan(0);
     }
-  });
-});
-
-// ── pine baselines: the loop is engine-agnostic ─────────────────────────────
-// a REAL Pine v6 baseline (the TradeIQ catalog runs through here) compiles on
-// the PineWASM engine, deterministic input tuning varies ITS inputs, and AI
-// attempts may improve in either language — one loop, two engines.
-describe('pine baselines (engine-agnostic loop)', () => {
-  const PINE_BASELINE = `//@version=6
-strategy("Pine EMA Cross Chop", overlay=true,
-     commission_type=strategy.commission.percent, commission_value=0.02)
-fastLen = input.int(12, "Fast EMA", minval=2)
-slowLen = input.int(36, "Slow EMA", minval=3)
-fast = ta.ema(close, fastLen)
-slow = ta.ema(close, slowLen)
-if ta.crossover(fast, slow)
-    strategy.entry("L", strategy.long)
-if ta.crossunder(fast, slow)
-    strategy.entry("S", strategy.short)
-plot(fast)
-plot(slow)
-`;
-
-  it('a pine v6 baseline compiles, trades and fails the chop criteria like its volscript twin', async () => {
-    const job = await startLoopOnBars(BARS, 'synthetic', { ...opts(2), code: PINE_BASELINE }, async () => '');
-    const j = await waitForTerminal(job.id);
-    const baseline = j!.attempts[0];
-    expect(baseline.compileOk).toBe(true);
-    expect(baseline.label).toContain('Pine EMA Cross Chop');
-    // the chop whipsaws both engines — the baseline cannot hold up
-    expect(baseline.heldUp).toBe(false);
-    expect(baseline.score).toBeLessThan(100);
-  });
-
-  it('deterministic tuning varies the pine inputs through the pine engine', async () => {
-    const job = await startLoopOnBars(BARS, 'synthetic', { ...opts(2), code: PINE_BASELINE }, async () => '');
-    const j = await waitForTerminal(job.id);
-    const tuning = j!.attempts.filter((a) => a.kind === 'tuning');
-    expect(tuning.length).toBeGreaterThan(0);
-    for (const t of tuning) {
-      // tuning probes the pine script's declared inputs through the pine
-      // engine — a compile-ok attempt proves the varied input set ran
-      expect(t.compileOk).toBe(true);
-      expect(t.outcome).not.toBe('compileError');
-    }
-  });
-
-  it('the pine-aware prompt carries the Pine v6 reference (not the volscript one)', async () => {
-    const prompts: string[] = [];
-    const fakeAi: AiFn = async (p) => {
-      prompts.push(p);
-      return '```volscript\n' + MR_CODE + '\n```';
-    };
-    const job = await startLoopOnBars(BARS, 'synthetic', { ...opts(3), code: PINE_BASELINE }, fakeAi);
-    const j = await waitForTerminal(job.id);
-    expect(prompts.length).toBeGreaterThan(0);
-    expect(prompts[0]).toContain('Pine Script v6 reference');
-    expect(prompts[0]).toContain('//@version=6');
-    expect(prompts[0]).not.toContain('# VolScript reference');
-    // the volscript AI improvement still compiles + scores in the same loop
-    const ai = j!.attempts.find((a) => a.kind === 'ai');
-    expect(ai?.compileOk).toBe(true);
   });
 });

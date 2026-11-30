@@ -18,7 +18,6 @@ import { buildForecastPanel } from '@/lib/forecast/panel';
 import { DEFAULT_FC_SPECS, Forecaster, resolveSpecs, specsFromModelIds } from '@/lib/forecast/forecaster';
 import { FC_TARGETS, type FcTargetId } from '@/lib/forecast/types';
 import { json, parseAsset, parseTimeframe } from '@/lib/orderflow/wire';
-import { ttlCache } from '@/lib/server/ttl-cache';
 import { recordForecastRun } from '@/lib/store/writer';
 
 export const runtime = 'nodejs';
@@ -29,11 +28,6 @@ const TARGET_IDS = new Set<string>(FC_TARGETS.map((t) => t.id as string));
 // write-through throttle: identical configs persist at most one run/minute
 const storeDedupe = new Map<string, number>();
 const STORE_DEDUPE_MS = 60_000;
-
-// the conformal fit + panel is ~100 ms of compute on live bars — the UI polls
-// this endpoint, so identical queries are served from a 10 s single-flight
-// cache (bars move at 1m+ granularity; 10 s staleness is invisible on 1h+ charts)
-const payloadCache = ttlCache<unknown>('forecast:panel', 10_000);
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -51,8 +45,6 @@ export async function GET(req: Request) {
   const backfill = Math.max(60, Math.min(1500, Number(url.searchParams.get('backfill')) || 720));
 
   try {
-    const cacheKey = `${asset}:${tf}:${target}:${h}:${useLevels.join(',')}:${nWindows}:${backfill}:${url.searchParams.get('models') ?? ''}:${url.searchParams.get('modelIds') ?? ''}`;
-    const payload = await payloadCache.get(cacheKey, async () => {
     const panel = await buildForecastPanel(asset, tf, target, { backfill });
     const specs = (specsFromModelIds(url.searchParams.get('modelIds')) ?? DEFAULT_FC_SPECS).map((s) => ({
       ...s,
@@ -134,7 +126,7 @@ export async function GET(req: Request) {
       );
     }
 
-    return {
+    return json({
       asset,
       tf,
       target,
@@ -155,10 +147,7 @@ export async function GET(req: Request) {
         bounds: panel.bounds,
       },
       models,
-    };
     });
-
-    return json(payload);
   } catch (e) {
     return json({ error: e instanceof Error ? e.message : 'forecast failed' }, 500);
   }

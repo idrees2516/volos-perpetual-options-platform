@@ -35,7 +35,7 @@ const TABS: { id: LabTab; label: string; icon: React.ReactNode }[] = [
 const FLOW_TAPE_LEN = 220;
 
 export function GammaLabView() {
-  const { market } = useMarket();
+  const { market, smooth } = useMarket();
   const [tab, setTab] = useState<LabTab>('overview');
   const [symbolId, setSymbolId] = useState('SPY');
   const [tick, setTick] = useState(() => Date.now());
@@ -49,14 +49,14 @@ export function GammaLabView() {
     return () => clearInterval(t);
   }, []);
 
-  // live spot for crypto symbols from the REAL 5s market feed
+  // live spot for crypto symbols from the market feed
   const liveSpot = useMemo(() => {
     if (symbolId === 'BTC' || symbolId === 'ETH' || symbolId === 'SOL') {
-      const a = market.assets[symbolId];
+      const a = smooth[symbolId] ?? market.assets[symbolId];
       if (a) return a.spot;
     }
     return undefined;
-  }, [symbolId, market]);
+  }, [symbolId, smooth, market]);
 
   const profile = useMemo(
     () => buildGammaProfile(symbolId, tick, liveSpot),

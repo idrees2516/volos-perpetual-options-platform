@@ -18,7 +18,7 @@ import type {
   UnsubscribeFn,
 } from 'openalgo-charts';
 
-export const CHART_TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as const;
+export const CHART_TFS = ['5m', '15m', '30m', '1h', '4h', '1d'] as const;
 export type ChartTf = (typeof CHART_TFS)[number];
 
 /** USDT-perp catalog the widget's symbol box searches (Binance fapi majors). */
