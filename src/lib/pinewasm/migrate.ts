@@ -638,7 +638,14 @@ export function migratePine(code: string): MigrateResult {
   const changes: string[] = [];
   let out = code;
 
-  if (version === null || version >= 6) return { code, fromVersion: version, changes };
+  if (version === null || version >= 6) {
+    // native v6 (or versionless): still normalize the spaced "// @version=6"
+    // pretty-comment form to the canonical //@version=6 header
+    const norm = /\/\/\s*@version\s*=\s*6/.test(code) && !code.includes('//@version=6')
+      ? code.replace(/\/\/\s*@version\s*=\s*6/, '//@version=6')
+      : code;
+    return { code: norm, fromVersion: version, changes };
+  }
 
   if (version <= 5) {
     // v4 AND v5: plain input(...) → typed input.int/float/bool/string/source.
